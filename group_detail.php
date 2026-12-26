@@ -1,20 +1,15 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/uploads.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 $groupId = $_GET['id'] ?? null;
 
@@ -32,7 +27,7 @@ if (!$group) {
 }
 
 // Allow viewing if active OR if user is the creator (even if pending)
-$canView = ($group['status'] === 'active') || ($group['created_by'] == $userId);
+$canView = ($group['status'] === 'active') || ($group['created_by'] == $userId) || isAdmin();
 
 if (!$canView) {
     header('Location: community_groups.php?error=Group not available');
@@ -52,8 +47,29 @@ $alertFilters = [
 ];
 $alerts = $models->getGroupAlerts($groupId, $alertFilters);
 
+/** Stores the uploaded files of the form. Returns how many were saved, and adds what went wrong to $problems. */
+function saveGroupMedia($models, $groupId, $alertId, $userId, $description, array &$problems) {
+    $saved = 0;
+    foreach (uploadedFiles($_FILES['media_files'] ?? []) as $upload) {
+        try {
+            $file = storeUpload($upload, 'group_media');
+            $models->createGroupMedia([
+                'group_id' => $groupId, 'alert_id' => $alertId, 'uploaded_by' => $userId,
+                'file_name' => $file['name'], 'file_path' => $file['path'], 'file_type' => $file['category'],
+                'file_size_bytes' => $file['size'], 'mime_type' => $file['type'],
+                'thumbnail_path' => $file['category'] === 'image' ? $file['path'] : null,
+                'description' => $description, 'is_public' => 1
+            ]);
+            $saved++;
+        } catch (RuntimeException $e) {
+            $problems[] = $e->getMessage();
+        }
+    }
+    return $saved;
+}
 
 // Handle alert creation and media upload
+$problems = [];
 $message = '';
 $error = '';
 
@@ -78,79 +94,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             $alertId = $models->createGroupAlert($alertData);
 
             if ($alertId) {
-                // Handle file uploads if any
-                if (!empty($_FILES['media_files']['name'][0])) {
-                    $uploadDir = 'uploads/group_media/';
-                    if (!is_dir($uploadDir)) {
-                        mkdir($uploadDir, 0755, true);
-                    }
-
-                    $allowedTypes = [
-                        'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp',
-                        'video/mp4', 'video/mpeg', 'video/quicktime', 'video/x-msvideo', 'video/webm',
-                        'application/pdf', 'application/msword',
-                        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                        'text/plain'
-                    ];
-
-                    $maxImageSize = 10 * 1024 * 1024; // 10MB
-                    $maxVideoSize = 100 * 1024 * 1024; // 100MB
-                    $maxDocSize = 20 * 1024 * 1024; // 20MB
-
-                    foreach ($_FILES['media_files']['tmp_name'] as $key => $tmp_name) {
-                        if ($_FILES['media_files']['error'][$key] === UPLOAD_ERR_OK) {
-                            $fileName = $_FILES['media_files']['name'][$key];
-                            $fileType = $_FILES['media_files']['type'][$key];
-                            $fileSize = $_FILES['media_files']['size'][$key];
-                            $fileExtension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
-
-                            // Determine file type category
-                            $fileTypeCategory = 'other';
-                            if (strpos($fileType, 'image/') === 0) {
-                                $fileTypeCategory = 'image';
-                                $maxSize = $maxImageSize;
-                            } elseif (strpos($fileType, 'video/') === 0) {
-                                $fileTypeCategory = 'video';
-                                $maxSize = $maxVideoSize;
-                            } elseif (strpos($fileType, 'application/') === 0 || strpos($fileType, 'text/') === 0) {
-                                $fileTypeCategory = 'document';
-                                $maxSize = $maxDocSize;
-                            } else {
-                                continue; // Skip unsupported types
-                            }
-
-                            if ($fileSize > $maxSize) {
-                                continue; // Skip oversized files
-                            }
-
-                            $uniqueFileName = 'group_' . $groupId . '_' . uniqid() . '_' . time() . '_' . preg_replace('/[^a-zA-Z0-9._-]/', '_', $fileName);
-                            $filePath = $uploadDir . $uniqueFileName;
-
-                            if (move_uploaded_file($tmp_name, $filePath)) {
-                                // Create thumbnail for images (using same path for now)
-                                $thumbnailPath = null;
-                                if ($fileTypeCategory === 'image') {
-                                    $thumbnailPath = $filePath; // For now, use same path
-                                }
-
-                                // Save media record
-                                $models->createGroupMedia([
-                                    'group_id' => $groupId,
-                                    'alert_id' => $alertId,
-                                    'uploaded_by' => $userId,
-                                    'file_name' => $fileName,
-                                    'file_path' => $filePath,
-                                    'file_type' => $fileTypeCategory,
-                                    'file_size_bytes' => $fileSize,
-                                    'mime_type' => $fileType,
-                                    'thumbnail_path' => $thumbnailPath,
-                                    'is_public' => 1
-                                ]);
-                            }
-                        }
-                    }
-                }
-
+                saveGroupMedia($models, $groupId, $alertId, $userId, '', $problems);
+                $error = implode(' ', $problems);
                 $message = 'Alert posted successfully!';
                 // Refresh alerts count
                 $alerts = $models->getGroupAlerts($groupId, $alertFilters);
@@ -162,76 +107,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         }
     } elseif ($_POST['action'] === 'upload_media' && $isMember) {
         try {
-            if (empty($_FILES['media_files']['name'][0])) {
-                throw new Exception('Please select at least one file to upload.');
-            }
-
-            $uploadDir = 'uploads/group_media/';
-            if (!is_dir($uploadDir)) {
-                mkdir($uploadDir, 0755, true);
-            }
-
             $alertId = !empty($_POST['alert_id']) ? intval($_POST['alert_id']) : null;
-            $uploadedCount = 0;
-
-            foreach ($_FILES['media_files']['tmp_name'] as $key => $tmp_name) {
-                if ($_FILES['media_files']['error'][$key] === UPLOAD_ERR_OK) {
-                    $fileName = $_FILES['media_files']['name'][$key];
-                    $fileType = $_FILES['media_files']['type'][$key];
-                    $fileSize = $_FILES['media_files']['size'][$key];
-
-                    // Determine file type category
-                    $fileTypeCategory = 'other';
-                    $maxSize = 20 * 1024 * 1024; // 20MB default
-
-                    if (strpos($fileType, 'image/') === 0) {
-                        $fileTypeCategory = 'image';
-                        $maxSize = 10 * 1024 * 1024; // 10MB
-                    } elseif (strpos($fileType, 'video/') === 0) {
-                        $fileTypeCategory = 'video';
-                        $maxSize = 100 * 1024 * 1024; // 100MB
-                    } elseif (strpos($fileType, 'application/') === 0 || strpos($fileType, 'text/') === 0) {
-                        $fileTypeCategory = 'document';
-                        $maxSize = 20 * 1024 * 1024; // 20MB
-                    }
-
-                    if ($fileSize > $maxSize) {
-                        continue;
-                    }
-
-                    $uniqueFileName = 'group_' . $groupId . '_' . uniqid() . '_' . time() . '_' . preg_replace('/[^a-zA-Z0-9._-]/', '_', $fileName);
-                    $filePath = $uploadDir . $uniqueFileName;
-
-                    if (move_uploaded_file($tmp_name, $filePath)) {
-                        $thumbnailPath = null;
-                        if ($fileTypeCategory === 'image') {
-                            // Create thumbnail (simplified - you might want to use GD or Imagick)
-                            $thumbnailPath = $filePath; // For now, use same path
-                        }
-
-                        $models->createGroupMedia([
-                            'group_id' => $groupId,
-                            'alert_id' => $alertId,
-                            'uploaded_by' => $userId,
-                            'file_name' => $fileName,
-                            'file_path' => $filePath,
-                            'file_type' => $fileTypeCategory,
-                            'file_size_bytes' => $fileSize,
-                            'mime_type' => $fileType,
-                            'thumbnail_path' => $thumbnailPath,
-                            'description' => trim($_POST['description'] ?? ''),
-                            'is_public' => 1
-                        ]);
-                        $uploadedCount++;
-                    }
-                }
+            $uploadedCount = saveGroupMedia($models, $groupId, $alertId, $userId, trim($_POST['description'] ?? ''), $problems);
+            if ($uploadedCount === 0) {
+                throw new Exception(implode(' ', $problems) ?: 'Please select at least one file to upload.');
             }
-
-            if ($uploadedCount > 0) {
-                $message = "Successfully uploaded $uploadedCount file(s)!";
-            } else {
-                throw new Exception('Failed to upload files. Please check file sizes and types.');
-            }
+            $message = "Successfully uploaded $uploadedCount file(s)!";
+            $error = implode(' ', $problems);
         } catch (Exception $e) {
             $error = $e->getMessage();
         }

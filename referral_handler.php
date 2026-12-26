@@ -1,17 +1,10 @@
 <?php
-session_start();
-require_once 'includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    http_response_code(401);
-    echo json_encode(['success' => false, 'message' => 'Unauthorized']);
-    exit;
-}
+$userId = requireLogin();
 
 header('Content-Type: application/json');
 

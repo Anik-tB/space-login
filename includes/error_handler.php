@@ -2,16 +2,13 @@
 /**
  * SafeSpace Global Error Handler
  * Include once at the top of any page.
- * - Logs all errors to /logs/error.log
+ * - Logs all errors to storage/logs/error.log
  * - Never exposes stack traces to the browser
  * - Returns clean JSON for API endpoints
  */
 
-// Create logs directory if it doesn't exist
-$logDir = __DIR__ . '/../logs';
-if (!is_dir($logDir)) {
-    mkdir($logDir, 0750, true);
-}
+require_once __DIR__ . '/config.php';
+$logDir = storagePath('logs');
 
 // Configure PHP error reporting
 ini_set('display_errors', '0');          // Never show raw errors in browser
@@ -32,7 +29,11 @@ set_exception_handler(function (Throwable $e) {
     );
     error_log($message);
 
-    $isApi = isset($_SERVER['HTTP_ACCEPT']) && str_contains($_SERVER['HTTP_ACCEPT'], 'application/json');
+    if (PHP_SAPI === 'cli') {
+        fwrite(STDERR, $e->getMessage() . "\n");
+        exit(1);
+    }
+    $isApi = function_exists('wantsJson') && wantsJson();
 
     if ($isApi) {
         if (!headers_sent()) {
@@ -73,7 +74,7 @@ set_error_handler(function (int $errno, string $errstr, string $errfile, int $er
     }
     $levels = [
         E_ERROR   => 'ERROR', E_WARNING => 'WARNING', E_NOTICE => 'NOTICE',
-        E_STRICT  => 'STRICT', E_DEPRECATED => 'DEPRECATED',
+        E_DEPRECATED => 'DEPRECATED',
         E_USER_ERROR => 'USER_ERROR', E_USER_WARNING => 'USER_WARNING',
         E_USER_NOTICE => 'USER_NOTICE'
     ];

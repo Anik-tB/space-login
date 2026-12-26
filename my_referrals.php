@@ -1,20 +1,14 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Get user referrals
 $referrals = $models->getUserReferrals($userId);
@@ -29,7 +23,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $rating = intval($_POST['rating'] ?? 0);
         $feedback = trim($_POST['feedback'] ?? '');
 
-        if ($referralId && $rating > 0) {
+        $owned = $models->getReferralById($referralId);
+        if ($owned && (int)$owned['user_id'] === $userId && $rating >= 1 && $rating <= 5) {
             $result = $models->updateReferral($referralId, [
                 'rating' => $rating,
                 'user_feedback' => $feedback,

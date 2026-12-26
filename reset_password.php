@@ -1,50 +1,26 @@
 <?php
-include 'db.php';
+/** Sets a new password with the link from forgot_password.php. */
+require_once __DIR__ . '/includes/bootstrap.php';
+header('Content-Type: application/json');
 
-function is_strong_password($password) {
-    return strlen($password) >= 8;
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    denyRequest(405, 'Invalid request method.');
 }
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $token = $_POST['token'] ?? '';
-    $password = $_POST['password'] ?? '';
-    $confirm_password = $_POST['confirm_password'] ?? '';
-
-    if (!$token) {
-        echo 'Invalid or missing token.';
-        exit;
-    }
-    if (!is_strong_password($password)) {
-        echo 'Password must be at least 8 characters.';
-        exit;
-    }
-    if ($password !== $confirm_password) {
-        echo 'Passwords do not match.';
-        exit;
-    }
-
-    $stmt = $conn->prepare('SELECT id, reset_token_expires FROM users WHERE password_reset_token = ?');
-    $stmt->bind_param('s', $token);
-    $stmt->execute();
-    $stmt->store_result();
-    if ($stmt->num_rows > 0) {
-        $stmt->bind_result($user_id, $expires);
-        $stmt->fetch();
-        if (strtotime($expires) < time()) {
-            echo 'Reset link has expired.';
-            exit;
-        }
-        $hashed_password = password_hash($password, PASSWORD_DEFAULT);
-        $update = $conn->prepare('UPDATE users SET password = ?, password_reset_token = NULL, reset_token_expires = NULL WHERE id = ?');
-        $update->bind_param('si', $hashed_password, $user_id);
-        $update->execute();
-        echo 'Password reset successful! You can now <a href="index.html">login</a>.';
-    } else {
-        echo 'Invalid or expired reset link.';
-    }
-    $stmt->close();
-    $conn->close();
-} else {
-    echo 'Invalid request.';
+if (!checkRateLimit('new-password ' . $_SERVER['REMOTE_ADDR'], 10, 900)) {
+    denyRequest(429, 'Too many attempts. Please wait 15 minutes.');
 }
-?>
+$password = trim((string)($_POST['password'] ?? ''));
+if ($problems = validatePassword($password)) {
+    denyRequest(400, implode(' ', $problems));
+}
+if ($password !== trim((string)($_POST['confirm_password'] ?? ''))) {
+    denyRequest(400, 'Passwords do not match.');
+}
+$db = new Database();
+$user = $db->fetchOne('SELECT id FROM users WHERE password_reset_token = ? AND reset_token_expires > NOW()', [hash('sha256', (string)($_POST['token'] ?? ''))]);
+if (!$user) {
+    denyRequest(400, 'This link is invalid or has expired. Please ask for a new one.');
+}
+$db->update('UPDATE users SET password = ?, password_reset_token = NULL, reset_token_expires = NULL WHERE id = ?', [password_hash($password, PASSWORD_DEFAULT), $user['id']]);
+endSessions($db, (int)$user['id'], false);
+echo json_encode(['success' => true, 'message' => 'Password changed. You can log in now.']);

@@ -1,11 +1,11 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
 // Include database handler
-require_once 'includes/Database.php';
 
 // Initialize database
 $database = new Database();

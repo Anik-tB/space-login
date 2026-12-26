@@ -1,23 +1,11 @@
 <?php
-session_start();
-
-require_once __DIR__ . '/includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 // STRICT ADMIN AUTHENTICATION
-$userId = $_SESSION['user_id'] ?? null;
-if (!$userId || !isset($_SESSION['is_admin']) || $_SESSION['is_admin'] !== true) {
-    session_destroy();
-    header('Location: admin_login.php?error=access_denied');
-    exit;
-}
+$userId = requireAdmin();
 
 $database = new Database();
-$user = $database->fetchOne("SELECT id, email, display_name, is_admin FROM users WHERE id = ?", [$userId]);
-if (!$user || $user['is_admin'] != 1) {
-    session_destroy();
-    header('Location: admin_login.php?error=not_authorized');
-    exit;
-}
+$user = $database->fetchOne("SELECT id, email, display_name FROM users WHERE id = ?", [$userId]);
 
 $_SESSION['admin_name'] = $user['display_name'] ?? $user['email'] ?? 'Admin';
 ?>

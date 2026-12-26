@@ -1,16 +1,11 @@
 <?php
-session_start();
-require_once 'includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/uploads.php';
 
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    http_response_code(401);
-    exit('Unauthorized');
-}
+$userId = requireLogin();
 
 $action = $_GET['action'] ?? '';
 
@@ -22,13 +17,13 @@ switch ($action) {
             if ($media && $media['status'] === 'active' && file_exists($media['file_path'])) {
                 // Check if user is member of the group
                 $isMember = $models->isGroupMember($media['group_id'], $userId);
-                if ($isMember || $media['is_public']) {
+                if (mayViewGroup($models->getNeighborhoodGroupById($media['group_id']), (bool)$isMember, $userId, isAdmin())) {
                     // Increment download count
                     $models->incrementMediaDownloads($mediaId);
 
                     // Set headers for download
                     header('Content-Type: ' . ($media['mime_type'] ?? 'application/octet-stream'));
-                    header('Content-Disposition: attachment; filename="' . basename($media['file_name']) . '"');
+                    header('Content-Disposition: attachment; filename="' . preg_replace('/[^\w. -]/u', '_', basename($media['file_name'])) . '"');
                     header('Content-Length: ' . filesize($media['file_path']));
                     readfile($media['file_path']);
                     exit;
@@ -44,7 +39,7 @@ switch ($action) {
             $media = $models->getGroupMediaById($mediaId);
             if ($media && $media['status'] === 'active') {
                 $isMember = $models->isGroupMember($media['group_id'], $userId);
-                if ($isMember || $media['is_public']) {
+                if (mayViewGroup($models->getNeighborhoodGroupById($media['group_id']), (bool)$isMember, $userId, isAdmin())) {
                     $models->incrementMediaViews($mediaId);
                     echo json_encode(['success' => true]);
                     exit;

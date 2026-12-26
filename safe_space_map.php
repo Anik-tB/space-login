@@ -1,16 +1,12 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
 // Get user ID from session
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 ?>
 <!DOCTYPE html>
 <html lang="<?php echo $lang; ?>">
@@ -484,135 +480,19 @@ if (!$userId) {
     <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 
     <!-- WebSocket Map Client -->
-    <script src="js/websocket-map-client.js"></script>
+    <script src="js/map-api.js"></script>
 
     <!-- Map Script -->
     <script src="map-script.js"></script>
 
-    <!-- Real-time Updates -->
+    <!-- New reports and places appear without reloading the page -->
     <script>
-        // Initialize WebSocket for real-time updates
-        let mapWebSocket = null;
-
-        function initRealTimeUpdates() {
-            mapWebSocket = new MapWebSocketClient({
-                wsUrl: 'ws://localhost:8081/map'
-            });
-
-            mapWebSocket.onConnect(() => {
-                console.log('Real-time map updates connected');
-                // Subscribe to all map updates
-                mapWebSocket.subscribeToMap('all');
-            });
-
-            mapWebSocket.onMapUpdate((updateType, data) => {
-                console.log('Map update received:', updateType, data);
-
-                if (updateType === 'incident' || updateType === 'initial') {
-                    // Handle incident updates
-                    if (data.incidents) {
-                        updateIncidentsOnMap(data.incidents);
-                    } else if (data.id) {
-                        // Single incident update
-                        addIncidentMarker(data);
-                    }
-                }
-
-                if (updateType === 'alert' || updateType === 'initial') {
-                    // Handle alert updates
-                    if (data.alerts) {
-                        updateAlertsOnMap(data.alerts);
-                    } else if (data.id) {
-                        // Single alert update
-                        addAlertMarker(data);
-                    }
-                }
-
-                if (updateType === 'zone' || updateType === 'initial') {
-                    // Handle zone updates
-                    if (data.zones) {
-                        updateZonesOnMap(data.zones);
-                    } else if (data.id) {
-                        // Single zone update
-                        updateZoneMarker(data);
-                    }
-                    // Reload incident zones
-                    loadIncidentZones();
-                }
-
-                // Reload stats
+        setInterval(() => {
+            if (document.visibilityState === 'visible') {
+                loadIncidentZones();
                 loadStats();
-            });
-
-            mapWebSocket.onError((error) => {
-                console.error('WebSocket error:', error);
-            });
-
-            mapWebSocket.connect();
-        }
-
-        function addIncidentMarker(incident) {
-            if (!incident.latitude || !incident.longitude) return;
-
-            const marker = createMarker({
-                type: 'Feature',
-                geometry: {
-                    coordinates: [incident.longitude, incident.latitude]
-                },
-                properties: {
-                    name: incident.title || 'New Incident',
-                    category: incident.category || 'general',
-                    safety_score: incident.severity === 'critical' ? 2 : incident.severity === 'high' ? 4 : 6,
-                    status: incident.severity === 'critical' ? 'unsafe' : 'moderate',
-                    description: `Severity: ${incident.severity}`,
-                    address: incident.location_name || ''
-                }
-            });
-
-            if (marker) {
-                clusterGroup.addLayer(marker);
-                // Show notification
-                showMapNotification(`New incident reported: ${incident.title}`, 'info');
             }
-        }
-
-        function updateZonesOnMap(zones) {
-            // Zones are handled by loadIncidentZones
-            loadIncidentZones();
-        }
-
-        function showMapNotification(message, type = 'info') {
-            // Create a temporary notification
-            const notification = document.createElement('div');
-            notification.className = `map-notification map-notification-${type}`;
-            notification.textContent = message;
-            notification.style.cssText = `
-                position: fixed;
-                top: 80px;
-                right: 20px;
-                background: ${type === 'info' ? '#667eea' : type === 'warning' ? '#ffc107' : '#dc3545'};
-                color: white;
-                padding: 1rem 1.5rem;
-                border-radius: 8px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-                z-index: 3000;
-                animation: slideIn 0.3s ease;
-            `;
-            document.body.appendChild(notification);
-
-            setTimeout(() => {
-                notification.style.animation = 'slideOut 0.3s ease';
-                setTimeout(() => notification.remove(), 300);
-            }, 3000);
-        }
-
-        // Initialize when DOM is ready
-        document.addEventListener('DOMContentLoaded', () => {
-            // Wait for map to initialize
-            setTimeout(() => {
-                initRealTimeUpdates();
-            }, 1000);
-        });
+        }, 60000);
     </script>
 </body>
 </html>

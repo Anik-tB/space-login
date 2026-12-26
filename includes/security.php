@@ -7,11 +7,14 @@
 
 // ─── Security Headers ─────────────────────────────────────────────────────────
 function setSecurityHeaders(): void {
+    if (headers_sent()) {
+        return;
+    }
     header('X-Frame-Options: SAMEORIGIN');
     header('X-XSS-Protection: 1; mode=block');
     header('X-Content-Type-Options: nosniff');
     header('Referrer-Policy: strict-origin-when-cross-origin');
-    header('Permissions-Policy: geolocation=(self), camera=(), microphone=()');
+    header('Permissions-Policy: geolocation=(self), camera=(self), microphone=()');
 }
 
 // ─── CSRF Protection ──────────────────────────────────────────────────────────
@@ -111,32 +114,32 @@ function validatePassword(string $password): array {
     return $errors;  // Empty = valid
 }
 
-// ─── Rate Limiting (session-based) ───────────────────────────────────────────
+// ─── Rate Limiting ───────────────────────────────────────────────────────────
 /**
- * Limit actions to $maxAttempts per $windowSeconds.
- * Returns true if allowed, false if rate-limited.
+ * Limit actions to $maxAttempts per $windowSeconds. Returns true if allowed.
+ * Counted on the server: a limit kept in the session is gone as soon as the
+ * attacker drops the cookie.
  */
 function checkRateLimit(string $key, int $maxAttempts = 5, int $windowSeconds = 300): bool {
-    if (session_status() === PHP_SESSION_NONE) {
-        session_start();
+    $file = fopen(storagePath('rate-limits') . '/' . hash('sha256', $key), 'c+');
+    if (!$file) {
+        return true;
     }
-    $now = time();
-    $sessionKey = 'rate_limit_' . $key;
-
-    if (!isset($_SESSION[$sessionKey])) {
-        $_SESSION[$sessionKey] = ['count' => 0, 'window_start' => $now];
+    flock($file, LOCK_EX);
+    [$count, $start] = array_map('intval', explode(' ', stream_get_contents($file) . ' ')) + [0, 0];
+    if (time() - $start >= $windowSeconds) {
+        [$count, $start] = [0, time()];
     }
+    $count++;
+    ftruncate($file, 0);
+    rewind($file);
+    fwrite($file, "$count $start");
+    fclose($file);
+    return $count <= $maxAttempts;
+}
 
-    $rl = &$_SESSION[$sessionKey];
-
-    // Reset window if expired
-    if ($now - $rl['window_start'] > $windowSeconds) {
-        $rl = ['count' => 0, 'window_start' => $now];
-    }
-
-    $rl['count']++;
-
-    return $rl['count'] <= $maxAttempts;
+function clearRateLimit(string $key): void {
+    @unlink(storagePath('rate-limits') . '/' . hash('sha256', $key));
 }
 
 // ─── Auto-apply security headers ─────────────────────────────────────────────

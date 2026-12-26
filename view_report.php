@@ -1,18 +1,18 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
 // Include database handler
-require_once 'includes/Database.php';
 
 // Initialize database
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
 // Get user ID from session (you'll need to implement proper user session management)
-$userId = $_SESSION['user_id'] ?? 1; // Default for demo
+$userId = requireLogin();
 
 // Get report ID from URL
 $reportId = $_GET['id'] ?? null;
@@ -31,7 +31,9 @@ if (!$report) {
 }
 
 // Check if user owns this report or is admin
-$isAdmin = isset($_SESSION['is_admin']) && $_SESSION['is_admin'] === true;
+$isAdmin = isAdmin();
+// Only an admin can say that a report is being looked into
+$allowedStatuses = $isAdmin ? ['pending', 'under_review', 'investigating', 'resolved', 'closed', 'disputed'] : ['resolved', 'closed'];
 
 if ($report['user_id'] != $userId && !$isAdmin) {
     // User doesn't own this report and is not an admin - redirect
@@ -43,7 +45,7 @@ $message = '';
 $error = '';
 
 // Handle status updates
-if (isset($_POST['action']) && $_POST['action'] === 'update_status' && isset($_POST['status'])) {
+if (isset($_POST['action']) && $_POST['action'] === 'update_status' && in_array($_POST['status'] ?? '', $allowedStatuses, true)) {
     $newStatus = $_POST['status'];
     $updateData = [
         'status' => $newStatus,
@@ -76,7 +78,7 @@ if (!empty($report['evidence_files'])) {
                 $evidenceFiles[] = [
                     'path' => $item,
                     'name' => basename($item),
-                    'type' => mime_content_type($item) ?? 'application/octet-stream',
+                    'type' => is_file($item) ? mime_content_type($item) : 'application/octet-stream',
                     'size' => file_exists($item) ? filesize($item) : 0,
                     'extension' => pathinfo($item, PATHINFO_EXTENSION)
                 ];
@@ -793,6 +795,7 @@ function getStatusColor($status) {
                                                     </p>
                                                     <p class="text-sm" style="color: var(--text-tertiary);">
                                                         <?= htmlspecialchars($fileType) ?> • <?= $fileSizeFormatted ?>
+                                                        <?php if (!empty($file['sha256'])): ?><br><span class="text-xs break-all" title="Proves the file has not changed since it was uploaded">SHA-256 <?= htmlspecialchars($file['sha256']) ?></span><?php endif; ?>
                                                     </p>
                                                 </div>
                                                 <a href="<?= htmlspecialchars($filePath) ?>" target="_blank" class="btn btn-sm btn-outline btn-animate">
@@ -835,7 +838,7 @@ function getStatusColor($status) {
                                             </p>
                                             <div class="flex items-center space-x-2 mt-3">
                                                 <span class="text-xs" style="color: var(--text-tertiary);">
-                                                    Filed: <?= date('M j, Y', strtotime($dispute['created_date'])) ?>
+                                                    Filed: <?= date('M j, Y', strtotime($dispute['created_at'])) ?>
                                                 </span>
                                                 <a href="dispute_center.php?id=<?= $dispute['id'] ?>" class="btn btn-sm btn-outline btn-animate">
                                                     <i data-lucide="eye" class="w-4 h-4 mr-1"></i>
@@ -869,11 +872,12 @@ function getStatusColor($status) {
                                     <div>
                                         <label class="form-label font-semibold">Current Status</label>
                                         <select name="status" class="form-input mt-2">
-                                            <option value="pending" <?= $report['status'] === 'pending' ? 'selected' : '' ?>>Pending</option>
-                                            <option value="investigating" <?= $report['status'] === 'investigating' ? 'selected' : '' ?>>Investigating</option>
-                                            <option value="resolved" <?= $report['status'] === 'resolved' ? 'selected' : '' ?>>Resolved</option>
-                                            <option value="closed" <?= $report['status'] === 'closed' ? 'selected' : '' ?>>Closed</option>
-                                            <option value="disputed" <?= $report['status'] === 'disputed' ? 'selected' : '' ?>>Disputed</option>
+                                            <?php if (!in_array($report['status'], $allowedStatuses, true)): ?>
+                                                <option value="" selected disabled><?= htmlspecialchars(ucwords(str_replace('_', ' ', $report['status']))) ?></option>
+                                            <?php endif; ?>
+                                            <?php foreach ($allowedStatuses as $status): ?>
+                                                <option value="<?= $status ?>" <?= $report['status'] === $status ? 'selected' : '' ?>><?= ucwords(str_replace('_', ' ', $status)) ?></option>
+                                            <?php endforeach; ?>
                                         </select>
                                     </div>
                                     <button type="submit" class="btn btn-primary w-full btn-animate">

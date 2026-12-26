@@ -1,3 +1,5 @@
+> This describes the first version. The Node.js and WebSocket servers and some files named here are gone, see [README.md](README.md).
+
 ##  User Management System
 
 ### 1. User Registration & Login
@@ -80,7 +82,7 @@ ALTER TABLE `users` ADD COLUMN `verification_status`
 ```sql
 UPDATE users
 SET display_name = 'Anik',
-    phone = '+8801871745957',
+    phone = '+8801XXXXXXXXX',
     bio = 'Software Developer',
     updated_at = NOW()
 WHERE id = 1;

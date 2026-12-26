@@ -1,16 +1,10 @@
 <?php
-session_start();
-require_once 'includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 $action = $_POST['action'] ?? $_GET['action'] ?? '';
 

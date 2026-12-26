@@ -1,18 +1,19 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/uploads.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
 // Include database handler
-require_once 'includes/Database.php';
 
 // Initialize database
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
 // Get user ID from session (you'll need to implement proper user session management)
-$userId = $_SESSION['user_id'] ?? 1; // Default for demo
+$userId = requireLogin();
 
 // Get report ID from URL
 $reportId = $_GET['id'] ?? null;
@@ -30,34 +31,18 @@ if (!$report) {
     exit;
 }
 
-// Check if user owns this report or is admin
-if ($report['user_id'] != $userId) {
-    // For now, allow viewing (you might want to restrict this)
-    // header('Location: my_reports.php');
-    // exit;
+// Private reports are for their owner and admins only
+if (!mayViewReport($report, $userId, isAdmin())) {
+    header('Location: my_reports.php');
+    exit;
 }
+$canManage = mayManageReport($report, $userId, isAdmin());
 
 $message = '';
 $error = '';
 
-// Handle status updates
-if (isset($_POST['action']) && $_POST['action'] === 'update_status' && isset($_POST['status'])) {
-    $newStatus = $_POST['status'];
-    $updateData = [
-        'status' => $newStatus,
-        'updated_date' => date('Y-m-d H:i:s')
-    ];
-
-    if ($models->updateIncidentReport($reportId, $updateData)) {
-        $message = "Report status updated successfully!";
-        $report['status'] = $newStatus; // Update local data
-    } else {
-        $error = "Failed to update report status.";
-    }
-}
-
 // Get related disputes
-$disputes = $models->getDisputesByReportId($reportId);
+$disputes = $canManage ? $models->getDisputesByReportId($reportId) : [];
 
 // Parse evidence files if they exist
 $evidenceFiles = [];
@@ -485,7 +470,6 @@ function getStatusColor($status) {
 <body class="bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 min-h-screen">
     <!-- Header -->
 
-
     <!-- Main Content -->
   <main class="max-w-7xl mx-auto">
         <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -712,19 +696,19 @@ function getStatusColor($status) {
                                 </div>
 
                                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <?php foreach ($evidenceFiles as $file): ?>
+                                    <?php foreach ($evidenceFiles as $file): $file = is_array($file) ? $file : ['path' => $file, 'name' => basename($file)]; ?>
                                         <div class="bg-white/5 rounded-lg p-4 border border-white/10 evidence-file">
                                             <div class="flex items-center space-x-3">
                                                 <i data-lucide="file" class="w-8 h-8 text-blue-400 icon-animate"></i>
                                                 <div class="flex-1">
                                                     <p class="font-medium" style="color: var(--text-primary);">
-                                                        <?= basename($file) ?>
+                                                        <?= htmlspecialchars($file['name']) ?>
                                                     </p>
                                                     <p class="text-sm" style="color: var(--text-tertiary);">
                                                         Evidence file
                                                     </p>
                                                 </div>
-                                                <a href="<?= $file ?>" target="_blank" class="btn btn-sm btn-outline btn-animate">
+                                                <a href="<?= htmlspecialchars($file['path']) ?>" target="_blank" class="btn btn-sm btn-outline btn-animate">
                                                     <i data-lucide="external-link" class="w-4 h-4"></i>
                                                 </a>
                                             </div>
@@ -764,7 +748,7 @@ function getStatusColor($status) {
                                             </p>
                                             <div class="flex items-center space-x-2 mt-3">
                                                 <span class="text-xs" style="color: var(--text-tertiary);">
-                                                    Filed: <?= date('M j, Y', strtotime($dispute['created_date'])) ?>
+                                                    Filed: <?= date('M j, Y', strtotime($dispute['created_at'])) ?>
                                                 </span>
                                                 <a href="dispute_center.php?id=<?= $dispute['id'] ?>" class="btn btn-sm btn-outline btn-animate">
                                                     <i data-lucide="eye" class="w-4 h-4 mr-1"></i>
@@ -782,7 +766,6 @@ function getStatusColor($status) {
 
                 <!-- Sidebar -->
                 <div class="space-y-8">
-
 
                     <!-- Report Statistics -->
                     <section class="animate-on-scroll">

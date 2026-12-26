@@ -1,0 +1,16 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # Uploaded files are private: file.php checks who may see them
+    RewriteRule ^uploads/(.+)$ file.php?path=uploads/$1 [L,B]
+    # Nothing in these places is meant for a browser
+    RewriteRule ^(\.|includes/|database/|scripts/|storage/|logs/|tests/|vendor/|venv/|node_modules/) - [F]
+</IfModule>
+<IfModule !mod_rewrite.c>
+    RedirectMatch 403 /(uploads|includes|database|scripts|storage|logs|tests|vendor|venv|node_modules)/
+</IfModule>
+
+<FilesMatch "(^\.|\.(sql|py|sh|bat|md|lock|log|whl|txt)$|^(composer|notification_config|leafnode)\.json$)">
+    Require all denied
+</FilesMatch>

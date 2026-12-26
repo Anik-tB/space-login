@@ -1,50 +1,7 @@
 <?php
-// Register shutdown function to catch fatal errors
-register_shutdown_function(function() {
-    $error = error_get_last();
-    if ($error !== NULL && in_array($error['type'], [E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_PARSE])) {
-        // Clean any output
-        if (ob_get_level()) {
-            ob_end_clean();
-        }
-
-        // Set headers if not sent
-        if (!headers_sent()) {
-            header('Content-Type: application/json');
-            http_response_code(500);
-        }
-
-        // Send JSON error
-        echo json_encode([
-            'success' => false,
-            'message' => 'Fatal PHP error: ' . $error['message'] . ' in ' . $error['file'] . ' on line ' . $error['line']
-        ]);
-        exit;
-    }
-});
-
-// Prevent any output before headers
-if (ob_get_level()) {
-    ob_end_clean();
-}
-ob_start(); // Start output buffering
-
-// Turn off error reporting for production (but log errors)
-error_reporting(E_ALL);
-ini_set('display_errors', 0);
-ini_set('log_errors', 1);
-
-// Set JSON header first - must be before any output
-if (!headers_sent()) {
-    header('Content-Type: application/json');
-}
-
-// Handle CORS if needed
-if (!headers_sent()) {
-    header('Access-Control-Allow-Origin: *');
-    header('Access-Control-Allow-Methods: POST');
-    header('Access-Control-Allow-Headers: Content-Type');
-}
+require_once __DIR__ . '/includes/bootstrap.php';
+header('Content-Type: application/json');
+set_time_limit(60);
 
 // Function to send JSON error response and exit
 function sendJsonError($message, $code = 500) {
@@ -63,6 +20,9 @@ function sendJsonError($message, $code = 500) {
     exit;
 }
 
+if (!checkRateLimit('verify-face ' . $_SERVER['REMOTE_ADDR'], 20, 600)) {
+    sendJsonError('Too many attempts. Please wait 10 minutes.', 429);
+}
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     sendJsonError('Invalid request method.', 405);
 }
@@ -190,8 +150,8 @@ try {
     // Get Python executable and script paths
     $baseDir = __DIR__;
 
-    // Use DIRECTORY_SEPARATOR for cross-platform compatibility
-    $pythonExe = $baseDir . DIRECTORY_SEPARATOR . 'venv' . DIRECTORY_SEPARATOR . 'Scripts' . DIRECTORY_SEPARATOR . 'python.exe';
+    // PYTHON_PATH, or a virtual environment in the project
+    $pythonExe = config('PYTHON_PATH') ?? $baseDir . DIRECTORY_SEPARATOR . 'venv' . DIRECTORY_SEPARATOR . 'Scripts' . DIRECTORY_SEPARATOR . 'python.exe';
 
     // Alternative paths if the first doesn't exist (for Unix systems or different setups)
     if (!file_exists($pythonExe)) {
@@ -207,7 +167,7 @@ try {
         @rmdir($tempDir);
 
         ob_end_clean();
-        sendJsonError('Python executable not found at: ' . $pythonExe . '. Please ensure the virtual environment is set up correctly.', 500);
+        sendJsonError('Face verification is not set up on this server.', 503);
     }
 
     $pythonScript = $baseDir . DIRECTORY_SEPARATOR . 'face_recognition_service.py';
@@ -221,7 +181,7 @@ try {
         @rmdir($tempDir);
 
         ob_end_clean();
-        sendJsonError('Face recognition service script not found at: ' . $pythonScript, 500);
+        sendJsonError('Face verification is not set up on this server.', 503);
     }
 
     // Build command with proper escaping
@@ -300,7 +260,7 @@ try {
         $errorMsg = !empty($stderrOutput) ? trim($stderrOutput) : (implode("\n", $output) ?: 'Unknown error');
         // Log detailed error for debugging
         error_log("Face verification error - Return code: $returnCode, Stdout: " . implode("\n", $output) . ", Stderr: $errorMsg");
-        sendJsonError('Face recognition service error: ' . $errorMsg, 500);
+        sendJsonError('Face verification failed. Please try again.', 500);
     }
 
     // Parse JSON output - try last line first (where JSON usually is), then all lines
@@ -336,24 +296,14 @@ try {
 
         error_log("Face verification - No JSON in output. Details:\n" . $errorDetails);
 
-        // Include actual error details in response for debugging
-        $userFriendlyError = 'No valid response from face recognition service. ';
-        if (!empty($stderrOutput)) {
-            $userFriendlyError .= 'Error: ' . trim(substr($stderrOutput, 0, 200));
-        } elseif (!empty($output) && is_array($output)) {
-            $userFriendlyError .= 'Output: ' . trim(substr(implode(' ', $output), 0, 200));
-        } else {
-            $userFriendlyError .= 'Please check server logs for details.';
-        }
-
-        sendJsonError($userFriendlyError, 500);
+        sendJsonError('Face verification failed. Please try again.', 500);
     }
 
     $result = json_decode($jsonOutput, true);
 
     if ($result === null || json_last_error() !== JSON_ERROR_NONE) {
         error_log("Face verification - Invalid JSON: " . substr($jsonOutput, 0, 200));
-        sendJsonError('Invalid JSON response from face recognition service. Raw: ' . substr($jsonOutput, 0, 100), 500);
+        sendJsonError('Face verification failed. Please try again.', 500);
     }
 
     // Success - send result
@@ -362,14 +312,14 @@ try {
 } catch (Exception $e) {
     ob_end_clean();
     error_log("Face verification exception: " . $e->getMessage() . "\n" . $e->getTraceAsString());
-    sendJsonError('An error occurred: ' . $e->getMessage(), 500);
+    sendJsonError('Face verification failed. Please try again.', 500);
 } catch (Error $e) {
     ob_end_clean();
     error_log("Face verification fatal error: " . $e->getMessage() . "\n" . $e->getTraceAsString());
-    sendJsonError('A fatal error occurred: ' . $e->getMessage(), 500);
+    sendJsonError('Face verification failed. Please try again.', 500);
 } catch (Throwable $e) {
     ob_end_clean();
     error_log("Face verification throwable: " . $e->getMessage() . "\n" . $e->getTraceAsString());
-    sendJsonError('An unexpected error occurred: ' . $e->getMessage(), 500);
+    sendJsonError('Face verification failed. Please try again.', 500);
 }
 ?>

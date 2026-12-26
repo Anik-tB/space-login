@@ -1,12 +1,14 @@
 <?php
+require_once __DIR__ . '/config.php';
+if (is_file(__DIR__ . '/../vendor/autoload.php')) {
+    require_once __DIR__ . '/../vendor/autoload.php';
+}
 /**
  * Notification Sender Service
  * This class handles actual sending of SMS, Email, and other notifications
  *
- * TO ENABLE REAL NOTIFICATIONS:
- * 1. Configure SMS service (Twilio, Nexmo, etc.)
- * 2. Configure SMTP for emails
- * 3. Update the send methods below with your API credentials
+ * Nothing is sent until SMS (TWILIO_*) and email (SMTP_*) are set in .env, or in
+ * notification_config.json. Until then every message is marked as failed.
  */
 
 class NotificationSender {
@@ -45,13 +47,42 @@ class NotificationSender {
             }
         }
 
-        // Fallback to environment variables
-        if (!$this->smsApiKey) {
-            $this->smsApiKey = getenv('TWILIO_API_KEY') ?: getenv('SMS_API_KEY');
+        // Or from the environment / .env
+        foreach (['sms', 'call'] as $kind) {
+            if (empty($this->config[$kind]['enabled']) && config('TWILIO_ACCOUNT_SID')) {
+                $this->config[$kind] = ['enabled' => true, 'provider' => 'twilio'];
+                $this->smsApiKey = config('TWILIO_ACCOUNT_SID');
+                $this->smsApiSecret = config('TWILIO_AUTH_TOKEN');
+                $this->smsFromNumber = config('TWILIO_FROM_NUMBER');
+            }
         }
-        if (!$this->smtpHost) {
-            $this->smtpHost = getenv('SMTP_HOST');
+        if (empty($this->config['email']['enabled']) && config('SMTP_HOST')) {
+            $this->config['email'] = ['enabled' => true];
+            $this->smtpHost = config('SMTP_HOST');
+            $this->smtpPort = (int)config('SMTP_PORT', '587');
+            $this->smtpUser = config('SMTP_USER');
+            $this->smtpPass = config('SMTP_PASSWORD');
+            $this->smtpFrom = config('SMTP_FROM');
         }
+    }
+
+    public function canSendEmail(): bool {
+        return !empty($this->config['email']['enabled']) && $this->smtpHost && $this->smtpUser && $this->smtpFrom;
+    }
+
+    public function canSendSMS(): bool {
+        return !empty($this->config['sms']['enabled']) && $this->smsApiKey && $this->smsApiSecret && $this->smsFromNumber;
+    }
+
+    /** Twilio's own library is not needed for two simple requests. */
+    private function twilio(string $what, array $fields): array {
+        $ch = curl_init('https://api.twilio.com/2010-04-01/Accounts/' . rawurlencode($this->smsApiKey) . "/$what.json");
+        curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => http_build_query($fields), CURLOPT_USERPWD => "$this->smsApiKey:$this->smsApiSecret",
+            CURLOPT_RETURNTRANSFER => true, CURLOPT_CONNECTTIMEOUT => 4, CURLOPT_TIMEOUT => 8]);
+        $answer = json_decode((string)curl_exec($ch), true);
+        $ok = curl_getinfo($ch, CURLINFO_HTTP_CODE) === 201;
+        return $ok ? ['success' => true, 'message_id' => $answer['sid'] ?? '', 'call_id' => $answer['sid'] ?? '']
+            : ['success' => false, 'error' => $answer['message'] ?? 'Twilio did not answer'];
     }
 
     /**
@@ -63,12 +94,12 @@ class NotificationSender {
     public function sendSMS($to, $message) {
         // Check if SMS is enabled
         if (!isset($this->config['sms']['enabled']) || !$this->config['sms']['enabled']) {
-            error_log("SMS not enabled in config. Would send to: $to");
+            error_log("SMS not enabled in config. Would send");
             return ['success' => false, 'error' => 'SMS service not enabled in configuration'];
         }
 
         if (!$this->smsApiKey || !$this->smsApiSecret || !$this->smsFromNumber) {
-            error_log("SMS credentials missing. Would send to: $to");
+            error_log("SMS credentials missing. Would send");
             return ['success' => false, 'error' => 'SMS service not configured - missing API credentials'];
         }
 
@@ -76,20 +107,7 @@ class NotificationSender {
 
         try {
             if ($provider === 'twilio') {
-                // Twilio implementation
-                if (class_exists('\Twilio\Rest\Client')) {
-                    $client = new \Twilio\Rest\Client($this->smsApiKey, $this->smsApiSecret);
-                    $result = $client->messages->create(
-                        $to,
-                        [
-                            'from' => $this->smsFromNumber,
-                            'body' => $message
-                        ]
-                    );
-                    return ['success' => true, 'message_id' => $result->sid];
-                } else {
-                    return ['success' => false, 'error' => 'Twilio SDK not installed. Run: composer require twilio/sdk'];
-                }
+                return $this->twilio('Messages', ['To' => $to, 'From' => $this->smsFromNumber, 'Body' => $message]);
             } elseif ($provider === 'custom') {
                 // Custom SMS gateway via HTTP API
                 $apiUrl = $this->config['sms']['api_url'] ?? '';
@@ -104,7 +122,7 @@ class NotificationSender {
             }
 
             // Fallback: log for manual sending
-            error_log("SMS would be sent to: $to\nMessage: $message");
+            error_log("SMS would be sent");
             return ['success' => false, 'error' => 'SMS provider not properly configured'];
         } catch (Exception $e) {
             error_log("SMS sending error: " . $e->getMessage());
@@ -118,6 +136,7 @@ class NotificationSender {
         curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
         curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 8);
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
@@ -138,13 +157,17 @@ class NotificationSender {
     public function sendEmail($to, $subject, $message) {
         // Check if Email is enabled
         if (!isset($this->config['email']['enabled']) || !$this->config['email']['enabled']) {
-            error_log("Email not enabled in config. Would send to: $to");
+            error_log("Email not enabled in config. Would send");
             return ['success' => false, 'error' => 'Email service not enabled in configuration'];
         }
 
         if (!$this->smtpHost || !$this->smtpUser || !$this->smtpFrom) {
-            error_log("Email credentials missing. Would send to: $to");
+            error_log("Email credentials missing. Would send");
             return ['success' => false, 'error' => 'Email service not configured - missing SMTP credentials'];
+        }
+
+        if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
+            return ['success' => false, 'error' => 'No email address'];
         }
 
         try {
@@ -192,41 +215,18 @@ class NotificationSender {
     public function makeCall($to, $message) {
         // Check if Call is enabled
         if (!isset($this->config['call']['enabled']) || !$this->config['call']['enabled']) {
-            error_log("Call not enabled in config. Would call: $to");
+            error_log("Call not enabled in config. Would call");
             return ['success' => false, 'error' => 'Call service not enabled in configuration'];
         }
 
         if (!$this->smsApiKey || !$this->smsApiSecret || !$this->smsFromNumber) {
-            error_log("Call credentials missing. Would call: $to");
+            error_log("Call credentials missing. Would call");
             return ['success' => false, 'error' => 'Call service not configured - missing API credentials'];
         }
 
         try {
-            if (class_exists('\Twilio\Rest\Client')) {
-                $client = new \Twilio\Rest\Client($this->smsApiKey, $this->smsApiSecret);
-
-                // Create TwiML for emergency message
-                $twimlUrl = $this->config['call']['twiml_url'] ?? null;
-                if (!$twimlUrl) {
-                    // Use default TwiML generator
-                    $twimlUrl = (isset($_SERVER['HTTPS']) ? 'https' : 'http') . '://' .
-                               $_SERVER['HTTP_HOST'] .
-                               dirname($_SERVER['PHP_SELF']) .
-                               '/api/twiml_emergency.php?message=' . urlencode($message);
-                }
-
-                $call = $client->calls->create(
-                    $to,
-                    $this->smsFromNumber,
-                    [
-                        'url' => $twimlUrl,
-                        'method' => 'GET'
-                    ]
-                );
-                return ['success' => true, 'call_id' => $call->sid];
-            } else {
-                return ['success' => false, 'error' => 'Twilio SDK not installed. Run: composer require twilio/sdk'];
-            }
+            $say = '<Say language="en-US">This is an emergency alert from SafeSpace. ' . htmlspecialchars(preg_replace('#https?://\S+|[^\x20-\x7E]#', ' ', $message), ENT_XML1) . '</Say>';
+            return $this->twilio('Calls', ['To' => $to, 'From' => $this->smsFromNumber, 'Twiml' => "<Response>$say<Pause length=\"2\"/>$say</Response>"]);
         } catch (Exception $e) {
             error_log("Call error: " . $e->getMessage());
             return ['success' => false, 'error' => $e->getMessage()];
@@ -241,7 +241,7 @@ class NotificationSender {
      */
     public function sendWhatsApp($to, $message) {
         // TODO: Implement WhatsApp sending (Twilio WhatsApp API, etc.)
-        error_log("WhatsApp would be sent to: $to\nMessage: $message");
+        error_log("WhatsApp would be sent");
         return ['success' => false, 'error' => 'WhatsApp service not configured'];
     }
 }

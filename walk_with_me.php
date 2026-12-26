@@ -1,9 +1,7 @@
 <?php
-session_start();
-if (!isset($_SESSION['user_id'])) {
-    header('Location: login.php');
-    exit;
-}
+require_once __DIR__ . '/includes/bootstrap.php';
+
+requireLogin();
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -15,10 +13,6 @@ if (!isset($_SESSION['user_id'])) {
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <link rel="stylesheet" href="dashboard-styles.css">
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-    <script src="js/firebase-config.js"></script>
     <style>
         * {
             margin: 0;
@@ -391,6 +385,18 @@ if (!isset($_SESSION['user_id'])) {
                 Click to copy tracking link...
             </div>
 
+            <div id="walkForm" style="display:grid;gap:.5rem;grid-template-columns:1fr 1fr;margin-bottom:.8rem">
+                <input id="destination" maxlength="200" placeholder="Where to?" aria-label="Where to?" style="padding:.7rem;border-radius:10px;border:1px solid #cbd5e1;min-width:0;color:#0f172a;background:#fff">
+                <select id="duration" aria-label="Alert my contacts if I do not arrive" style="padding:.7rem;border-radius:10px;border:1px solid #cbd5e1;min-width:0;color:#0f172a;background:#fff">
+                    <option value="0">No time limit</option>
+                    <option value="10">Alert if not there in 10 min</option>
+                    <option value="20">Alert if not there in 20 min</option>
+                    <option value="30" selected>Alert if not there in 30 min</option>
+                    <option value="60">Alert if not there in 1 hour</option>
+                    <option value="120">Alert if not there in 2 hours</option>
+                </select>
+            </div>
+
             <!-- Buttons -->
             <div class="btn-group">
                 <button class="btn btn-start" id="btnStart" onclick="startWalk()">
@@ -405,6 +411,10 @@ if (!isset($_SESSION['user_id'])) {
                         📤 Share Link
                     </button>
                 </div>
+
+                <button class="btn btn-share" id="btnExtend" onclick="extendWalk()" style="display: none;">
+                    ⏱️ I need 10 more minutes
+                </button>
 
                 <button class="btn btn-sos" id="btnSos" onclick="triggerSOS()">
                     🚨 SOS - NEED HELP
@@ -421,7 +431,19 @@ if (!isset($_SESSION['user_id'])) {
         let totalDistance = 0;
         let lastPosition = null;
         let pathCoordinates = [];
-        const database = firebase.database();
+        let lastSent = 0;
+
+        async function walkApi(action, fields = {}) {
+            const res = await fetch('api/walk_control.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action, token: sessionToken, ...fields })
+            });
+            const data = await res.json();
+            if (!data.success) throw new Error(data.message);
+            return data;
+        }
+
 
         // Haversine formula for distance calculation
         function calculateDistance(lat1, lon1, lat2, lon2) {
@@ -464,12 +486,12 @@ if (!isset($_SESSION['user_id'])) {
 
         async function startWalk() {
             try {
-                const res = await fetch('api/walk_control.php', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ action: 'start' })
+                const data = await walkApi('start', {
+                    destination: document.getElementById('destination').value,
+                    duration: Number(document.getElementById('duration').value)
                 });
-                const data = await res.json();
+                document.getElementById('walkForm').style.display = 'none';
+                document.getElementById('btnExtend').style.display = document.getElementById('duration').value === '0' ? 'none' : 'flex';
 
                 if (data.success) {
                     sessionToken = data.token;
@@ -491,8 +513,7 @@ if (!isset($_SESSION['user_id'])) {
                     document.getElementById('contactCount').innerText = data.contacts_count || '0';
 
                     // Generate tracking link
-                    const basePath = window.location.pathname.substring(0, window.location.pathname.lastIndexOf('/'));
-                    const link = `${window.location.origin}${basePath}/track_walk.php?token=${sessionToken}`;
+                    const link = data.link;
                     const shareDiv = document.getElementById('shareLink');
                     shareDiv.style.display = 'block';
                     shareDiv.innerText = link;
@@ -551,18 +572,12 @@ if (!isset($_SESSION['user_id'])) {
                     document.getElementById('statSpeed').innerText = speed ? (speed * 3.6).toFixed(1) + ' km/h' : '0 km/h';
                     document.getElementById('statAccuracy').innerText = accuracy ? '±' + Math.round(accuracy) + 'm' : '--';
 
-                    // Update Firebase
-                    if (sessionToken) {
-                        database.ref(`walks/${sessionToken}`).set({
-                            lat: latitude,
-                            lng: longitude,
-                            accuracy: accuracy,
-                            heading: heading,
-                            speed: speed,
-                            distance: totalDistance,
-                            timestamp: firebase.database.ServerValue.TIMESTAMP,
-                            status: 'active'
-                        });
+                    // Tell the server, at most every 5 seconds
+                    if (sessionToken && Date.now() - lastSent > 5000) {
+                        lastSent = Date.now();
+                        walkApi('location', { latitude, longitude })
+                            .then(() => document.getElementById('statusText').style.opacity = 1)
+                            .catch(() => { lastSent = 0; });
                     }
                 }, err => console.error(err), {
                     enableHighAccuracy: true,
@@ -576,14 +591,7 @@ if (!isset($_SESSION['user_id'])) {
             if (!confirm('Are you safe? This will end the tracking session.')) return;
 
             try {
-                await fetch('api/walk_control.php', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ action: 'end', token: sessionToken })
-                });
-
-                // Update Firebase one last time
-                database.ref(`walks/${sessionToken}`).update({ status: 'completed' });
+                await walkApi('end');
 
                 resetUI();
             } catch (e) {
@@ -592,7 +600,7 @@ if (!isset($_SESSION['user_id'])) {
         }
 
         async function triggerSOS() {
-            if (!confirm('🚨 TRIGGER SOS? This will alert ALL your emergency contacts and create a panic alert!')) return;
+            if (!confirm('Send an SOS to all your emergency contacts?')) return;
 
             try {
                 // Get current location
@@ -603,42 +611,29 @@ if (!isset($_SESSION['user_id'])) {
                     lng = pos.lng;
                 }
 
-                const response = await fetch('api/walk_control.php', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({
-                        action: 'sos',
-                        token: sessionToken,
-                        latitude: lat,
-                        longitude: lng,
-                        message: 'SOS triggered during Walk With Me session'
-                    })
-                });
-
-                const data = await response.json();
-
-                if (data.success) {
-                    // Update Firebase
-                    database.ref(`walks/${sessionToken}`).update({ status: 'emergency' });
-
+                const data = await walkApi('sos', { latitude: lat, longitude: lng });
                     // Update UI
                     document.getElementById('statusDot').className = 'status-dot emergency';
-                    document.getElementById('statusText').innerText = 'SOS TRIGGERED - HELP ON THE WAY';
+                    document.getElementById('statusText').innerText = data.contacts_notified ? 'SOS SENT' : 'SOS SAVED - CALL 999';
                     document.getElementById('statusText').style.color = '#ef4444';
 
-                    // Show success message
-                    alert(`✅ SOS Alert Sent!\n\n${data.contacts_notified} emergency contacts notified\nPanic alert created\nTracking link shared with contacts`);
-
-                    // Optionally redirect to panic button page to see the alert
-                    if (confirm('View your panic alert details?')) {
-                        window.location.href = 'panic_button.php';
-                    }
-                } else {
-                    throw new Error(data.message || 'Failed to trigger SOS');
-                }
+                    // Never say that help is coming when no message went out
+                    alert(data.contacts_notified
+                        ? `SOS sent to ${data.contacts_notified} emergency contact(s). If you are in danger, call 999 as well.`
+                        : 'Your alert was saved, but no message could be sent to your contacts. Call 999, or send the message from your own phone on the next page.');
+                    window.location.href = 'panic_button.php?alert=' + data.panic_alert_id;
             } catch (e) {
                 alert('Error triggering SOS: ' + e.message);
                 console.error('SOS Error:', e);
+            }
+        }
+
+        async function extendWalk() {
+            try {
+                await walkApi('extend', { minutes: 10 });
+                alert('10 more minutes. Your contacts are only alerted if you do not arrive by then.');
+            } catch (e) {
+                alert(e.message);
             }
         }
 

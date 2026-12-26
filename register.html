@@ -822,20 +822,18 @@
           accountFormData.append('nid_number', formData.nidNumber);
           accountFormData.append('nid_front', formData.nidFront);
           accountFormData.append('nid_back', formData.nidBack);
-          accountFormData.append('firebase_uid', firebaseUser.uid);
+          accountFormData.append('id_token', await firebaseUser.getIdToken());
 
           const response = await fetch('register.php', {
             method: 'POST',
             body: accountFormData,
           });
 
-          if (!response.ok) {
-            throw new Error('Server error: ' + response.status);
-          }
-
           const data = await response.json();
 
           if (data.success) {
+            // Signing in through Firebase needs a confirmed address
+            await firebaseUser.sendEmailVerification().catch(() => {});
             showStatus(
               'Registration successful! Redirecting to login...',
               'success',

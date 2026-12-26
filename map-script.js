@@ -10,7 +10,6 @@
  */
 
 // Configuration
-const API_BASE_URL = 'http://localhost:3000/api';
 const DHAKA_CENTER = [23.8103, 90.4125]; // Dhaka city center
 const DEFAULT_ZOOM = 12;
 
@@ -37,18 +36,11 @@ function initMap() {
   });
 
   // Use CartoDB Positron for a cleaner, more professional look
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-    attribution: '© OpenStreetMap contributors © CARTO',
-    subdomains: 'abcd',
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
   }).addTo(map);
 
-  // Alternative: Use CartoDB Positron (Google Maps-like style)
-  // L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-  //     attribution: '© OpenStreetMap contributors © CARTO',
-  //     subdomains: 'abcd',
-  //     maxZoom: 19
-  // }).addTo(map);
 
   // Initialize layers with better clustering
   clusterGroup = L.markerClusterGroup({
@@ -148,7 +140,7 @@ async function loadMapData() {
       }
     });
 
-    const response = await fetch(`${API_BASE_URL}/leafnodes?${params}`);
+    const response = await fetchMap(`leafnodes?${params}`);
     if (!response.ok) throw new Error('Failed to fetch data');
 
     const geojson = await response.json();
@@ -360,8 +352,7 @@ async function loadHeatmap() {
     const bbox = `${bounds.getWest()},${bounds.getSouth()},${bounds.getEast()},${bounds.getNorth()}`;
 
     // Fetch incident heatmap data (default 30 days)
-    const response = await fetch(
-      `${API_BASE_URL}/incidents/heatmap?bbox=${bbox}&days=30`
+    const response = await fetchMap(`incidents/heatmap?bbox=${bbox}&days=30`
     );
     if (!response.ok) throw new Error('Failed to fetch heatmap data');
 
@@ -424,8 +415,7 @@ async function performSearch() {
     const bounds = map.getBounds();
     const bbox = `${bounds.getWest()},${bounds.getSouth()},${bounds.getEast()},${bounds.getNorth()}`;
 
-    const response = await fetch(
-      `${API_BASE_URL}/leafnodes/search?q=${encodeURIComponent(
+    const response = await fetchMap(`leafnodes/search?q=${encodeURIComponent(
         searchTerm
       )}&bbox=${bbox}`
     );
@@ -540,7 +530,7 @@ function clearFilters() {
 // Load statistics
 async function loadStats() {
   try {
-    const response = await fetch(`${API_BASE_URL}/leafnodes/stats`);
+    const response = await fetchMap(`leafnodes/stats`);
     if (!response.ok) {
       console.warn('Failed to load statistics');
       return;
@@ -568,7 +558,7 @@ async function loadStats() {
 // Load safe zones
 async function loadSafeZones() {
   try {
-    const response = await fetch(`${API_BASE_URL}/safe-zones`);
+    const response = await fetchMap(`safe-zones`);
     if (!response.ok) return;
 
     const geojson = await response.json();
@@ -618,7 +608,7 @@ async function loadIncidentZones() {
     const bounds = map.getBounds();
     const bbox = `${bounds.getWest()},${bounds.getSouth()},${bounds.getEast()},${bounds.getNorth()}`;
 
-    const response = await fetch(`${API_BASE_URL}/incident-zones?bbox=${bbox}`);
+    const response = await fetchMap(`incident-zones?bbox=${bbox}`);
     if (!response.ok) return;
 
     const geojson = await response.json();
@@ -725,8 +715,6 @@ async function saveSafeZone(formData) {
     const coordinates = JSON.parse(
       document.getElementById('safeZoneForm').dataset.coordinates
     );
-    // Get userId from a data attribute set by PHP in the HTML
-    const userId = document.body.dataset.userId || null;
 
     const response = await fetch(`${API_BASE_URL}/safe-zones`, {
       method: 'POST',
@@ -738,14 +726,13 @@ async function saveSafeZone(formData) {
         description: formData.description,
         coordinates: coordinates,
         safety_level: formData.safety_level,
-        created_by: userId,
       }),
     });
 
     if (!response.ok) throw new Error('Failed to save safe zone');
 
     const result = await response.json();
-    alert('Safe zone saved successfully!');
+    alert('Thank you! The place appears on the map after an administrator has checked it.');
 
     // Clear drawn items and reload zones
     drawnItems.clearLayers();

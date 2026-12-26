@@ -1,25 +1,12 @@
 <?php
-session_start();
-require_once __DIR__ . '/includes/Database.php';
-require_once __DIR__ . '/includes/broadcast_map_update.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 // STRICT ADMIN AUTHENTICATION
-$userId = $_SESSION['user_id'] ?? null;
-if (!$userId || !isset($_SESSION['is_admin']) || $_SESSION['is_admin'] !== true) {
-    http_response_code(401);
-    echo json_encode(['success' => false, 'message' => 'Unauthorized - Admin access required']);
-    exit;
-}
+$userId = requireAdmin();
+header('Content-Type: application/json');
 
 $database = new Database();
-$user = $database->fetchOne("SELECT id, email, is_admin FROM users WHERE id = ?", [$userId]);
-
-// Verify admin status - STRICT: only is_admin = 1
-if (!$user || $user['is_admin'] != 1) {
-    http_response_code(403);
-    echo json_encode(['success' => false, 'message' => 'Access denied - Not an administrator']);
-    exit;
-}
+$user = $database->fetchOne("SELECT id, email, display_name FROM users WHERE id = ?", [$userId]);
 
 $action = $_POST['action'] ?? $_GET['action'] ?? '';
 
@@ -85,24 +72,6 @@ try {
                     ])
                 ]
             );
-
-            // Broadcast alert to community
-            try {
-                broadcastNewAlert([
-                    'id' => $alertId,
-                    'title' => $title,
-                    'description' => $description,
-                    'type' => $type,
-                    'severity' => $severity,
-                    'location_name' => $locationName,
-                    'latitude' => $latitude,
-                    'longitude' => $longitude,
-                    'radius_km' => $radiusKm,
-                    'source_type' => 'admin'
-                ]);
-            } catch (Exception $e) {
-                error_log('Broadcast error: ' . $e->getMessage());
-            }
 
             echo json_encode([
                 'success' => true,
@@ -184,18 +153,6 @@ try {
                     ])
                 ]
             );
-
-            // Broadcast update
-            try {
-                broadcastMapUpdate('alert_update', [
-                    'id' => $alertId,
-                    'title' => $title,
-                    'severity' => $severity,
-                    'is_active' => $isActive
-                ]);
-            } catch (Exception $e) {
-                error_log('Broadcast error: ' . $e->getMessage());
-            }
 
             echo json_encode([
                 'success' => true,

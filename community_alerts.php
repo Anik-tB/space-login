@@ -1,20 +1,14 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Get active alerts
 $alerts = $models->getActiveAlerts();
@@ -675,13 +669,10 @@ $alerts = $models->getActiveAlerts();
     <!-- Leaflet JS -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-
-    <!-- WebSocket Map Client -->
-    <script src="js/websocket-map-client.js"></script>
+    <script src="js/map-api.js"></script>
 
     <script>
         // Configuration
-        const API_BASE_URL = 'http://localhost:3000/api';
         const DHAKA_CENTER = [23.8103, 90.4125];
         const DEFAULT_ZOOM = 12;
 
@@ -694,9 +685,8 @@ $alerts = $models->getActiveAlerts();
         });
 
         // Use CartoDB Positron for a cleaner, more professional look
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-            attribution: '© OpenStreetMap contributors © CARTO',
-            subdomains: 'abcd',
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
             maxZoom: 19
         }).addTo(map);
 
@@ -841,7 +831,7 @@ $alerts = $models->getActiveAlerts();
                 const bounds = map.getBounds();
                 const bbox = `${bounds.getWest()},${bounds.getSouth()},${bounds.getEast()},${bounds.getNorth()}`;
 
-                const response = await fetch(`${API_BASE_URL}/incident-zones?bbox=${bbox}`);
+                const response = await fetchMap(`incident-zones?bbox=${bbox}`);
                 if (!response.ok) {
                     console.warn('Failed to load incident zones');
                     return;
@@ -1157,7 +1147,6 @@ $alerts = $models->getActiveAlerts();
     </script>
 
     <!-- Panic Alert Notification System -->
-    <script src="js/panic-alert-notifications.js"></script>
 </body>
 </html>
 

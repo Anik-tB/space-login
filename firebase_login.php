@@ -1,90 +1,46 @@
 <?php
-session_start();
+/** Logs in a user who signed in with Google, Facebook, GitHub or an email address at Firebase. */
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/firebase.php';
 header('Content-Type: application/json');
 
-require_once 'db.php'; // Uses $conn (MySQLi)
-
-$data = json_decode(file_get_contents('php://input'), true);
-
-$email = $data['email'] ?? '';
-$display_name = $data['displayName'] ?? '';
-$firebase_uid = $data['uid'] ?? '';
-$provider = $data['provider'] ?? 'firebase';
-
-if (!$email || !$firebase_uid) {
-    echo json_encode(['success' => false, 'message' => 'Missing required fields']);
-    exit;
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    denyRequest(405, 'Invalid request method.');
+}
+if (!checkRateLimit('firebase-login ' . $_SERVER['REMOTE_ADDR'], 30, 300)) {
+    denyRequest(429, 'Too many attempts. Please wait a few minutes.');
+}
+$input = json_decode(file_get_contents('php://input'), true);
+$claims = verifyFirebaseToken((string)($input['idToken'] ?? ''), config('FIREBASE_PROJECT_ID', 'space-21c7e'), firebaseCertificates());
+if (!$claims || empty($claims['email'])) {
+    denyRequest(401, 'The sign-in could not be verified. Please try again.');
 }
 
-// Check if user exists
-$stmt = $conn->prepare('SELECT id, display_name FROM users WHERE email = ?');
-$stmt->bind_param('s', $email);
-$stmt->execute();
-$result = $stmt->get_result();
-if ($result->num_rows > 0) {
-    // User exists - get existing data
-    $userData = $result->fetch_assoc();
-    $user_id = $userData['id'];
-    $existing_display_name = $userData['display_name'] ?? '';
+$db = new Database();
+$uid = $claims['sub'];
+$email = $claims['email'];
+$provider = substr((string)($claims['firebase']['sign_in_provider'] ?? 'firebase'), 0, 32);
+$verified = ($claims['email_verified'] ?? false) === true;
+$columns = 'id, email, display_name, is_admin, status, is_active, firebase_uid';
 
-    // Preserve existing display_name from database if it exists and is not empty
-    // Only use Firebase display_name if database doesn't have one
-    $final_display_name = (!empty($existing_display_name)) ? $existing_display_name : $display_name;
-
-    // Update last_login, firebase_uid, provider, and display_name (only if Firebase has a value and DB doesn't)
-    $update = $conn->prepare('UPDATE users SET last_login = NOW(), firebase_uid = ?, provider = ? WHERE id = ?');
-    $update->bind_param('ssi', $firebase_uid, $provider, $user_id);
-    $update->execute();
-
-    // Only update display_name if it's empty in database and Firebase has a value
-    if (empty($existing_display_name) && !empty($display_name)) {
-        $updateName = $conn->prepare('UPDATE users SET display_name = ? WHERE id = ?');
-        $updateName->bind_param('si', $display_name, $user_id);
-        $updateName->execute();
-        $updateName->close();
-        $final_display_name = $display_name;
+$user = $db->fetchOne("SELECT $columns FROM users WHERE firebase_uid = ?", [$uid]);
+if (!$user) {
+    // Anyone can open a Firebase account with someone else's address, so an
+    // existing account is only linked, and a new one only made, if it is confirmed
+    if (!$verified) {
+        denyRequest(403, 'Please confirm your email address first, then sign in again.');
     }
-
-    $_SESSION['user_id'] = $user_id;
-    $_SESSION['display_name'] = $final_display_name;
-    $_SESSION['email'] = $email;
-} else {
-    // Insert new user
-    $insert = $conn->prepare('INSERT INTO users (email, display_name, firebase_uid, provider, created_at, last_login, email_verified, status) VALUES (?, ?, ?, ?, NOW(), NOW(), 1, "active")');
-    $insert->bind_param('ssss', $email, $display_name, $firebase_uid, $provider);
-    $insert->execute();
-    $_SESSION['user_id'] = $insert->insert_id;
-    $_SESSION['display_name'] = $display_name;
-    $_SESSION['email'] = $email;
-}
-$stmt->close();
-
-// Create user session for tracking
-if (isset($_SESSION['user_id'])) {
-    $sessionToken = bin2hex(random_bytes(32));
-    $_SESSION['session_token'] = $sessionToken;
-
-    // Insert session into database
-    $sessionInsert = $conn->prepare('INSERT INTO user_sessions (user_id, session_token, ip_address, user_agent, device_type, is_active) VALUES (?, ?, ?, ?, ?, 1)');
-    $deviceType = detectDeviceType($_SERVER['HTTP_USER_AGENT'] ?? '');
-    $sessionInsert->bind_param('issss', $_SESSION['user_id'], $sessionToken, $_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_USER_AGENT'], $deviceType);
-    $sessionInsert->execute();
-    $sessionInsert->close();
-}
-
-echo json_encode(['success' => true, 'message' => 'User synced with MySQL', 'user_id' => $_SESSION['user_id']]);
-
-/**
- * Detect device type from user agent
- */
-function detectDeviceType($userAgent) {
-    $userAgent = strtolower($userAgent);
-
-    if (strpos($userAgent, 'mobile') !== false || strpos($userAgent, 'android') !== false || strpos($userAgent, 'iphone') !== false) {
-        return 'mobile';
-    } elseif (strpos($userAgent, 'tablet') !== false || strpos($userAgent, 'ipad') !== false) {
-        return 'tablet';
+    $user = $db->fetchOne("SELECT $columns FROM users WHERE email = ?", [$email]);
+    if ($user) {
+        $db->update('UPDATE users SET firebase_uid = ?, provider = ?, email_verified = 1 WHERE id = ?', [$uid, $provider, $user['id']]);
     } else {
-        return 'desktop';
+        $id = $db->insert("INSERT INTO users (email, display_name, firebase_uid, provider, created_at, email_verified, status) VALUES (?, ?, ?, ?, NOW(), 1, 'active')",
+            [$email, mb_substr((string)($claims['name'] ?? ''), 0, 100), $uid, $provider]);
+        $user = $db->fetchOne("SELECT $columns FROM users WHERE id = ?", [$id]);
     }
 }
+if ($problem = loginProblem($user)) {
+    denyRequest(403, $problem);
+}
+loginUser($db, $user);
+echo json_encode(['success' => true, 'message' => 'Logged in']);

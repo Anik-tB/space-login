@@ -1,14 +1,8 @@
 <?php
-session_start();
-
-require_once __DIR__ . '/includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 // Check admin authentication
-$userId = $_SESSION['user_id'] ?? null;
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireAdmin();
 
 $database = new Database();
 $user = $database->fetchOne("SELECT id, email, display_name FROM users WHERE id = ?", [$userId]);
@@ -17,13 +11,6 @@ if (!$user) {
     exit;
 }
 
-$isAdmin = strpos(strtolower($user['email'] ?? ''), 'admin') !== false ||
-           strtolower($user['email'] ?? '') === 'admin@safespace.com';
-
-if (!$isAdmin) {
-    header('Location: dashboard.php');
-    exit;
-}
 
 $statusFilter = $_GET['status'] ?? 'all';
 $severityFilter = $_GET['severity'] ?? 'all';

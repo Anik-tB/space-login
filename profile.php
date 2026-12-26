@@ -1,23 +1,19 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/uploads.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
 // Include database handler
-require_once 'includes/Database.php';
 
 // Initialize database
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
 // Get user ID from session
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Get user data
 $user = $database->fetchOne("SELECT * FROM users WHERE id = ?", [$userId]);
@@ -43,33 +39,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Handle profile picture upload
         $profilePicturePath = $user['profile_picture'] ?? '';
         if (isset($_FILES['profile_picture']) && $_FILES['profile_picture']['error'] === UPLOAD_ERR_OK) {
-            $uploadDir = 'uploads/profile_pictures/';
-            if (!is_dir($uploadDir)) {
-                mkdir($uploadDir, 0755, true);
-            }
-
-            $file = $_FILES['profile_picture'];
-            $allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-            $maxSize = 5 * 1024 * 1024; // 5MB
-
-            if (!in_array($file['type'], $allowedTypes)) {
-                $errors[] = 'Invalid file type. Please upload a JPEG, PNG, GIF, or WebP image.';
-            } elseif ($file['size'] > $maxSize) {
-                $errors[] = 'File size exceeds 5MB limit.';
-            } else {
-                $extension = pathinfo($file['name'], PATHINFO_EXTENSION);
-                $fileName = 'profile_' . $userId . '_' . time() . '.' . $extension;
-                $filePath = $uploadDir . $fileName;
-
-                if (move_uploaded_file($file['tmp_name'], $filePath)) {
-                    // Delete old profile picture if exists
-                    if ($profilePicturePath && file_exists($profilePicturePath) && $profilePicturePath !== $filePath) {
-                        @unlink($profilePicturePath);
-                    }
-                    $profilePicturePath = $filePath;
-                } else {
-                    $errors[] = 'Failed to upload profile picture.';
+            try {
+                $newPicture = storeUpload($_FILES['profile_picture'], 'profile_pictures', ['image'])['path'];
+                if (str_starts_with($profilePicturePath, 'uploads/profile_pictures/')) {
+                    @unlink(__DIR__ . '/' . $profilePicturePath);
                 }
+                $profilePicturePath = $newPicture;
+            } catch (RuntimeException $e) {
+                $errors[] = $e->getMessage();
             }
         }
 

@@ -1,10 +1,11 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
+$userId = requireAdmin();
 
 // Handle AJAX requests for chart data refresh
 if (isset($_GET['ajax']) && $_GET['ajax'] == '1') {
     header('Content-Type: application/json');
-require_once __DIR__ . '/includes/Database.php';
 
     try {
 $database = new Database();
@@ -74,34 +75,16 @@ $database = new Database();
     } catch (Exception $e) {
         echo json_encode([
             'success' => false,
-            'error' => $e->getMessage()
+            'error' => 'The numbers could not be loaded.'
         ]);
     }
     exit;
 }
 
-require_once __DIR__ . '/includes/Database.php';
-
-// STRICT ADMIN AUTHENTICATION - Only allow users with is_admin = 1
-$userId = $_SESSION['user_id'] ?? null;
-
-// Check if user is logged in and has admin session flag
-if (!$userId || !isset($_SESSION['is_admin']) || $_SESSION['is_admin'] !== true) {
-    session_destroy();
-    header('Location: admin_login.php?error=access_denied');
-    exit;
-}
 
 $database = new Database();
 
-// Verify user exists and is admin in database
-$user = $database->fetchOne("SELECT id, email, display_name, is_admin FROM users WHERE id = ?", [$userId]);
-if (!$user || $user['is_admin'] != 1) {
-    // User is not admin or doesn't exist - destroy session and redirect
-    session_destroy();
-    header('Location: admin_login.php?error=not_authorized');
-    exit;
-}
+$user = $database->fetchOne("SELECT id, email, display_name FROM users WHERE id = ?", [$userId]);
 
 // Set admin name in session for display
 $_SESSION['admin_name'] = $user['display_name'] ?? $user['email'] ?? 'Admin';
@@ -1384,7 +1367,6 @@ $recordCounts = $systemDiagnostics['record_counts'] ?? [];
                     <?php endif; ?>
             </div>
         </section>
-
 
         <footer class="dashboard-footer">
             <span>© <?= date('Y'); ?> SafeSpace Command Center. Authorized use only.</span>

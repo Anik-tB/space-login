@@ -1,9 +1,10 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 require_once 'db.php';
 
 // Check if user is logged in
-$isLoggedIn = isset($_SESSION['user_id']);
+$isLoggedIn = currentUser() !== null;
 $userId = $isLoggedIn ? $_SESSION['user_id'] : null;
 ?>
 <!DOCTYPE html>
@@ -1078,8 +1079,8 @@ $userId = $isLoggedIn ? $_SESSION['user_id'] : null;
                 zoomControl: false
             }).setView([userLat, userLng], 13);
 
-            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-                attribution: '© OpenStreetMap contributors © CARTO',
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
                 maxZoom: 19
             }).addTo(map);
 

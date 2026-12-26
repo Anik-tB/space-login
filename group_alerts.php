@@ -1,20 +1,15 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/uploads.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 $groupId = $_GET['id'] ?? null;
 
@@ -33,6 +28,10 @@ if (!$group) {
 
 // Check if user is member
 $isMember = $models->isGroupMember($groupId, $userId);
+if (!mayViewGroup($group, (bool)$isMember, $userId, isAdmin())) {
+    header('Location: community_groups.php?error=' . urlencode('This group is for members only'));
+    exit;
+}
 
 // Get group alerts
 $alertFilters = [

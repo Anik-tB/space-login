@@ -1,22 +1,14 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/error_handler.php';
-require_once 'includes/security.php';
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Handle form submissions
 $message = '';
@@ -56,7 +48,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'is_active' => isset($_POST['is_active']) ? 1 : 0
         ];
 
-        if ($contactId && $data['contact_name'] && $data['phone_number']) {
+        $owned = $models->getEmergencyContactById($contactId);
+        if ($owned && (int)$owned['user_id'] === $userId && $data['contact_name'] && $data['phone_number']) {
             $result = $models->updateEmergencyContact($contactId, $data);
             if ($result) {
                 $message = 'Emergency contact updated successfully!';

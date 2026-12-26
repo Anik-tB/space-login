@@ -1,18 +1,12 @@
 <?php
-session_start();
-require_once 'includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
+$userId = requireLogin();
 
-if (!$userId) {
-    header('Content-Type: application/json');
-    echo json_encode(['success' => false, 'message' => 'Not authenticated']);
-    exit;
-}
-
+requireSameOrigin(); // these links change something
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
 
 header('Content-Type: application/json');
@@ -39,8 +33,8 @@ try {
             }
 
             // Check privacy level
-            if ($group['privacy_level'] === 'invite_only') {
-                throw new Exception('This group is invite-only. Please contact the group administrator.');
+            if ($group['privacy_level'] !== 'public' && !isAdmin()) {
+                throw new Exception('This group is not open to everyone. Please contact the group administrator.');
             }
 
             // Add member

@@ -1,28 +1,32 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
 // Include database handler
-require_once 'includes/Database.php';
 
 // Initialize database
 $database = new Database();
 
 // Get user ID from session (you'll need to implement proper user session management)
-$userId = $_SESSION['user_id'] ?? 1; // Default for demo
+$userId = requireLogin();
 
 // Handle form submission
+$reasons = ['false_accusation', 'wrong_person', 'misunderstanding', 'malicious_report', 'other'];
 if (isset($_POST['action']) && $_POST['action'] === 'file_dispute') {
+    $report = (new SafeSpaceModels($database))->getIncidentReportById(intval($_POST['report_id'] ?? 0));
     $disputeData = [
         'user_id' => $userId,
-        'report_id' => $_POST['report_id'],
-        'reason' => $_POST['reason'],
-        'description' => $_POST['description']
+        'report_id' => intval($_POST['report_id'] ?? 0),
+        'reason' => $_POST['reason'] ?? '',
+        'description' => $_POST['description'] ?? ''
     ];
 
-    $disputeId = createDispute($database, $disputeData);
+    $allowed = $report && ((int)$report['user_id'] === $userId || (int)$report['is_public'] === 1)
+        && in_array($disputeData['reason'], $reasons, true) && trim((string)$disputeData['description']) !== '';
+    $disputeId = $allowed ? createDispute($database, $disputeData) : false;
 
     if ($disputeId) {
         $message = 'Dispute filed successfully! We will review your appeal within 48 hours.';
@@ -583,8 +587,7 @@ function getDisputableReports($database, $userId) {
                     // Add admin link if user is admin
                     if ($userId) {
                         try {
-                            $adminCheck = $database->fetchOne("SELECT email FROM users WHERE id = ?", [$userId]);
-                            if ($adminCheck && (strpos(strtolower($adminCheck['email'] ?? ''), 'admin') !== false || strtolower($adminCheck['email'] ?? '') === 'admin@safespace.com')) {
+                            if (isAdmin()) {
                                 echo '<a href="admin_dashboard.php" class="text-white/70 hover:text-white transition-colors duration-200 flex items-center gap-1">
                                     <i data-lucide="shield-check" class="w-4 h-4"></i>
                                     <span>Admin</span>

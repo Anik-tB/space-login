@@ -1,21 +1,18 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/error_handler.php';
-require_once 'includes/security.php';
-
 // Include database handler
-require_once 'includes/Database.php';
 
 // Initialize database
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
 // Get user ID from session (you'll need to implement proper user session management)
-$userId = $_SESSION['user_id'] ?? 1; // Default for demo
+$userId = requireLogin();
 
 // Handle actions
 $action = $_GET['action'] ?? '';

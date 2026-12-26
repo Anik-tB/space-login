@@ -1,27 +1,27 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Handle status updates and feedback
 $message = '';
 $error = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
-    $consultationId = $_POST['consultation_id'] ?? null;
+    // Only the user's own consultations
+    $consultationId = intval($_POST['consultation_id'] ?? 0);
+    $owned = $models->getConsultationById($consultationId);
+    if (!$owned || (int)$owned['user_id'] !== $userId) {
+        $consultationId = 0;
+        $error = 'Consultation not found.';
+    }
 
     if ($_POST['action'] === 'submit_feedback' && $consultationId) {
         $rating = intval($_POST['rating'] ?? 0);

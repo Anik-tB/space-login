@@ -1,20 +1,14 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Get user's emergency contacts
 $emergencyContacts = $models->getUserEmergencyContacts($userId, ['is_active' => 1]);
@@ -31,8 +25,18 @@ $activeWalkSessions = $database->fetchAll(
 // Message handling
 $message = '';
 $error = '';
-if (isset($_GET['success'])) {
-    $message = 'Emergency alert sent successfully!';
+$sentAlert = null;
+$reached = [];
+$ownMessage = '';
+if (isset($_GET['alert'])) {
+    $sentAlert = $models->getPanicAlertById(intval($_GET['alert']));
+    if ($sentAlert && (int)$sentAlert['user_id'] !== $userId) {
+        $sentAlert = null;
+    }
+}
+if ($sentAlert) {
+    $reached = array_column($database->fetchAll("SELECT DISTINCT contact_id FROM panic_notifications WHERE panic_alert_id = ? AND status IN ('sent', 'delivered')", [$sentAlert['id']]), 'contact_id');
+    $ownMessage = 'EMERGENCY! I need help.' . ($sentAlert['latitude'] !== null ? " I am here: https://maps.google.com/?q={$sentAlert['latitude']},{$sentAlert['longitude']}" : '');
 }
 if (isset($_GET['error'])) {
     $error = 'Failed to send emergency alert. Please try again.';
@@ -189,6 +193,22 @@ if (isset($_GET['error'])) {
 
     <main class="pt-20 pb-8">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <?php if ($sentAlert): ?>
+                <section class="mb-8 card card-glass p-6 border-l-4 <?= $reached ? 'border-green-500' : 'border-red-500' ?>" role="alert">
+                    <h2 class="heading-3 text-white mb-2"><?= $reached ? count($reached) . ' of ' . count($emergencyContacts) . ' contacts reached' : 'Your alert was saved, but no contact could be reached' ?></h2>
+                    <p class="text-white/80 mb-4"><?= $reached ? 'Users near you can see your alert too. In danger, call 999 as well.' : 'Call 999, or send the message from your own phone:' ?></p>
+                    <a href="tel:999" class="btn bg-red-600 text-white mb-4">Call 999</a>
+                    <?php foreach ($emergencyContacts as $contact): $phone = preg_replace('/[^0-9+]/', '', $contact['phone_number']); ?>
+                        <div class="flex flex-wrap items-center gap-2 py-2 border-t border-white/10">
+                            <span class="text-white flex-1"><?= htmlspecialchars($contact['contact_name']) ?>
+                                <span class="text-sm <?= in_array($contact['id'], $reached) ? 'text-green-300' : 'text-red-300' ?>"><?= in_array($contact['id'], $reached) ? 'reached' : 'not reached' ?></span></span>
+                            <a class="btn btn-outline btn-sm" href="sms:<?= $phone ?>?body=<?= rawurlencode($ownMessage) ?>">Send SMS</a>
+                            <a class="btn btn-outline btn-sm" href="tel:<?= $phone ?>">Call</a>
+                        </div>
+                    <?php endforeach; ?>
+                </section>
+            <?php endif; ?>
+
             <section class="mb-8 animate-fade-in">
                 <div class="text-center">
                     <div class="w-20 h-20 bg-gradient-to-r from-red-500 via-rose-500 to-pink-500 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-2xl ring-4 ring-red-500/20">
@@ -196,85 +216,14 @@ if (isset($_GET['error'])) {
                     </div>
                     <h1 class="heading-1 mb-4 text-white">Emergency SOS</h1>
                     <p class="body-large max-w-2xl mx-auto text-white/80 leading-relaxed mb-6">
-                        Press the panic button in case of emergency. Your location and alert will be sent to emergency contacts and services.
+                        Press the panic button in case of emergency. Your location and alert will be sent to your emergency contacts and to users near you.
                     </p>
 
-                    <!-- Why Use This Instead of Phone -->
-                    <div class="max-w-4xl mx-auto mt-8">
-                        <div class="card card-glass p-6 border-l-4 border-blue-500">
-                            <div class="flex items-start space-x-4">
-                                <div class="w-12 h-12 bg-blue-500/20 rounded-lg flex items-center justify-center flex-shrink-0">
-                                    <i data-lucide="sparkles" class="w-6 h-6 text-blue-400"></i>
-                                </div>
-                                <div class="flex-1 text-left">
-                                    <h3 class="heading-3 text-white mb-3">Why Use SafeSpace Panic Button Instead of Regular Phone?</h3>
-                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="users" class="w-5 h-5 text-green-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Notify Multiple Contacts Instantly</p>
-                                                <p class="text-white/60 text-xs">Phone can only call one person. We notify ALL your emergency contacts simultaneously via SMS, call, email, and push notifications.</p>
-                                            </div>
-                                        </div>
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="map-pin" class="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Automatic Location Sharing</p>
-                                                <p class="text-white/60 text-xs">Your exact GPS location is automatically sent with Google Maps link. No need to describe where you are.</p>
-                                            </div>
-                                        </div>
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="volume-x" class="w-5 h-5 text-purple-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Silent Mode Available</p>
-                                                <p class="text-white/60 text-xs">Trigger alert silently without sound or vibration. Perfect when you can't make noise.</p>
-                                            </div>
-                                        </div>
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="file-text" class="w-5 h-5 text-orange-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Complete Incident Logging</p>
-                                                <p class="text-white/60 text-xs">Every alert is logged with timestamp, location, and response time. Track patterns and improve safety.</p>
-                                            </div>
-                                        </div>
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="shield" class="w-5 h-5 text-cyan-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Nearby Safe Spaces</p>
-                                                <p class="text-white/60 text-xs">Instantly shows closest verified safe locations and partner establishments near you.</p>
-                                            </div>
-                                        </div>
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="radio" class="w-5 h-5 text-pink-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Community Alerts</p>
-                                                <p class="text-white/60 text-xs">Nearby SafeSpace users can see your alert and come to help. Community-powered safety network.</p>
-                                            </div>
-                                        </div>
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="mic" class="w-5 h-5 text-yellow-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Voice Activation</p>
-                                                <p class="text-white/60 text-xs">Hands-free activation with voice commands like "Help" or "Emergency". Works even if phone is locked.</p>
-                                            </div>
-                                        </div>
-                                        <div class="flex items-start space-x-3 p-3 bg-white/5 rounded-lg">
-                                            <i data-lucide="activity" class="w-5 h-5 text-teal-400 flex-shrink-0 mt-0.5"></i>
-                                            <div>
-                                                <p class="text-white font-semibold text-sm mb-1">Auto-Trigger on Motion</p>
-                                                <p class="text-white/60 text-xs">Detects if phone is dropped or thrown and automatically triggers alert. Works even if you can't press button.</p>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div class="mt-4 p-4 bg-gradient-to-r from-blue-500/20 to-purple-500/20 rounded-lg border border-blue-500/30">
-                                        <p class="text-white text-sm">
-                                            <i data-lucide="info" class="w-4 h-4 inline mr-2 text-blue-400"></i>
-                                            <strong>Plus:</strong> Integration with Walk With Me, incident reporting, safety resources, and emergency service coordination - all in one platform.
-                                        </p>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                    <div class="flex flex-wrap justify-center gap-3">
+                        <a href="tel:999" class="btn bg-red-600 text-white">Call 999</a>
+                        <a href="tel:109" class="btn btn-outline">Women and children helpline 109</a>
+                        <a href="walk_with_me.php" class="btn btn-outline">Walk With Me</a>
+                        <a href="fake_call.php" class="btn btn-outline">Fake call</a>
                     </div>
                 </div>
             </section>
@@ -529,20 +478,8 @@ if (isset($_GET['error'])) {
                                     <div class="flex items-center space-x-4 mt-4 pt-4 border-t border-white/10 text-sm text-white/60">
                                         <span>
                                             <i data-lucide="users" class="w-4 h-4 inline mr-1"></i>
-                                            <?= $alert['emergency_contacts_notified'] ?> contacts notified
+                                            <?= $alert['emergency_contacts_notified'] ?> contacts reached
                                         </span>
-                                        <?php if ($alert['police_notified']): ?>
-                                            <span class="text-red-400">
-                                                <i data-lucide="shield" class="w-4 h-4 inline mr-1"></i>
-                                                Police
-                                            </span>
-                                        <?php endif; ?>
-                                        <?php if ($alert['ambulance_notified']): ?>
-                                            <span class="text-blue-400">
-                                                <i data-lucide="heart" class="w-4 h-4 inline mr-1"></i>
-                                                Ambulance
-                                            </span>
-                                        <?php endif; ?>
                                     </div>
                                 </div>
                             </div>
@@ -561,7 +498,7 @@ if (isset($_GET['error'])) {
                     <i data-lucide="alert-triangle" class="w-6 h-6 text-white"></i>
                 </div>
                 <h3 class="text-lg font-bold text-white mb-1">Confirm Emergency Alert</h3>
-                <p class="text-white/70 text-xs leading-relaxed">This will notify your emergency contacts and emergency services.</p>
+                <p class="text-white/70 text-xs leading-relaxed">This alerts your emergency contacts and SafeSpace users near you. It does not call the police: call 999 for that.</p>
             </div>
             <form id="panicForm" method="POST" action="emergency_handler.php" class="space-y-3">
                 <input type="hidden" name="action" value="create_alert">
@@ -576,20 +513,7 @@ if (isset($_GET['error'])) {
                 </div>
 
                 <div class="space-y-2">
-                    <div class="flex items-center space-x-2 p-2 rounded-lg bg-white/5 hover:bg-white/10 transition-colors">
-                        <input type="checkbox" name="police_notified" id="police_notified" value="1" checked class="w-4 h-4 rounded border-white/30 bg-white/10 text-red-500 focus:ring-red-500">
-                        <label for="police_notified" class="text-white/90 text-xs cursor-pointer flex-1">Notify Police (999)</label>
-                    </div>
-
-                    <div class="flex items-center space-x-2 p-2 rounded-lg bg-white/5 hover:bg-white/10 transition-colors">
-                        <input type="checkbox" name="ambulance_notified" id="ambulance_notified" value="1" class="w-4 h-4 rounded border-white/30 bg-white/10 text-red-500 focus:ring-red-500">
-                        <label for="ambulance_notified" class="text-white/90 text-xs cursor-pointer flex-1">Notify Ambulance (16163)</label>
-                    </div>
-
-                    <div class="flex items-center space-x-2 p-2 rounded-lg bg-white/5 hover:bg-white/10 transition-colors">
-                        <input type="checkbox" name="fire_service_notified" id="fire_service_notified" value="1" class="w-4 h-4 rounded border-white/30 bg-white/10 text-red-500 focus:ring-red-500">
-                        <label for="fire_service_notified" class="text-white/90 text-xs cursor-pointer flex-1">Notify Fire Service (16222)</label>
-                    </div>
+                    <a href="tel:999" class="btn bg-red-600 text-white w-full text-sm py-2">Call 999: police, fire, ambulance</a>
 
                     <div class="flex items-center space-x-2 p-2 rounded-lg bg-white/5 hover:bg-white/10 transition-colors">
                         <input type="checkbox" name="emergency_contacts_notified" id="emergency_contacts_notified" value="1" checked class="w-4 h-4 rounded border-white/30 bg-white/10 text-green-500 focus:ring-green-500">
@@ -616,29 +540,24 @@ if (isset($_GET['error'])) {
         lucide.createIcons();
 
         function confirmPanicAlert() {
-            // Get user location
-            if (navigator.geolocation) {
-                navigator.geolocation.getCurrentPosition(
-                    function(position) {
-                        document.getElementById('latitude').value = position.coords.latitude;
-                        document.getElementById('longitude').value = position.coords.longitude;
-
-                        // Try to get location name (reverse geocoding would require an API)
-                        document.getElementById('location_name').value =
-                            position.coords.latitude + ', ' + position.coords.longitude;
-
-                        document.getElementById('confirmModal').classList.remove('hidden');
-                    },
-                    function(error) {
-                        console.error('Geolocation error:', error);
-                        document.getElementById('location_name').value = 'Location unavailable';
-                        document.getElementById('confirmModal').classList.remove('hidden');
-                    }
-                );
-            } else {
-                document.getElementById('location_name').value = 'Location not supported';
-                document.getElementById('confirmModal').classList.remove('hidden');
+            // Open at once. The location is added when it is there, nobody has to wait for it.
+            const name = document.getElementById('location_name');
+            document.getElementById('confirmModal').classList.remove('hidden');
+            if (!navigator.geolocation) {
+                name.value = 'Location not supported';
+                return;
             }
+            name.value = 'Finding your location...';
+            navigator.geolocation.getCurrentPosition(
+                function(position) {
+                    const { latitude, longitude } = position.coords;
+                    document.getElementById('latitude').value = latitude;
+                    document.getElementById('longitude').value = longitude;
+                    name.value = latitude.toFixed(6) + ', ' + longitude.toFixed(6);
+                },
+                function() { name.value = 'Location unavailable'; },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+            );
         }
 
         function closeModal() {

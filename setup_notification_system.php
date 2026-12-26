@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/includes/bootstrap.php';
+requireAdmin();
 /**
  * Setup Notification System
  * This script will:
@@ -6,9 +8,6 @@
  * 2. Set up notification configuration
  * 3. Test the system
  */
-
-session_start();
-require_once 'includes/Database.php';
 
 $database = new Database();
 $conn = $database->getConnection();

@@ -1,31 +1,14 @@
 <?php
+require_once __DIR__ . '/../includes/bootstrap.php';
 /**
  * Respond to Emergency Alert API
  * Handles "I Can Help" responses from nearby users
  */
 
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    exit(0);
-}
-
-session_start();
-require_once '../includes/Database.php';
 
 // Check authentication
-$userId = $_SESSION['user_id'] ?? null;
-if (!$userId) {
-    http_response_code(401);
-    echo json_encode([
-        'success' => false,
-        'error' => 'Unauthorized. Please login.'
-    ]);
-    exit;
-}
+$userId = requireLogin();
 
 // Get POST data
 $input = json_decode(file_get_contents('php://input'), true);
@@ -108,7 +91,7 @@ try {
             [$alertId, $userId, $currentLat, $currentLng, $eta, $message]
         );
 
-        $responseId = $database->getLastInsertId();
+        $responseId = $database->getConnection()->insert_id;
         $isNew = true;
     }
 
@@ -144,7 +127,7 @@ try {
                 $alert['user_id'],
                 '✅ Help is on the way!',
                 $notificationMessage,
-                'responder_coming',
+                'emergency',
                 "panic_button.php?alert_id={$alertId}"
             ]
         );

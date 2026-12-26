@@ -1,25 +1,17 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/error_handler.php';
-require_once 'includes/security.php';
-
 // Include database handler
-require_once 'includes/Database.php';
 
 // Initialize database
 $database = new Database();
 
 // Get user ID from session
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Get user data and preferences
 $user = $database->fetchOne("SELECT * FROM users WHERE id = ?", [$userId]);
@@ -94,7 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'update_preferences') {
-        $preferredLanguage = $_POST['preferred_language'] ?? 'en';
+        $preferredLanguage = ($_POST['preferred_language'] ?? 'en') === 'bn' ? 'bn' : 'en';
         $timezone = $_POST['timezone'] ?? 'Asia/Dhaka';
         $themePreference = $_POST['theme_preference'] ?? 'auto';
 
@@ -124,10 +116,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
+    if ($action === 'end_sessions') {
+        $ended = endSessions($database, $userId, true);
+        $success = $ended === 1 ? '1 other device was logged out.' : "$ended other devices were logged out.";
+    }
+
     if ($action === 'change_password') {
-        $currentPassword = $_POST['current_password'] ?? '';
-        $newPassword = $_POST['new_password'] ?? '';
-        $confirmPassword = $_POST['confirm_password'] ?? '';
+        $currentPassword = trim((string)($_POST['current_password'] ?? ''));
+        $newPassword = trim((string)($_POST['new_password'] ?? ''));
+        $confirmPassword = trim((string)($_POST['confirm_password'] ?? ''));
 
         // Validation
         if (empty($currentPassword)) {
@@ -146,13 +143,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             try {
                 // Verify current password
                 $userData = $database->fetchOne("SELECT password FROM users WHERE id = ?", [$userId]);
-                if (!password_verify($currentPassword, $userData['password'])) {
+                if (!password_verify($currentPassword, (string)$userData['password'])) {
                     $errors[] = 'Current password is incorrect.';
                 } else {
                     // Update password
                     $hashedPassword = password_hash($newPassword, PASSWORD_DEFAULT);
                     $database->update("UPDATE users SET password = ? WHERE id = ?", [$hashedPassword, $userId]);
-                    $success = 'Password changed successfully!';
+                    endSessions($database, $userId, true);
+                    $success = 'Password changed successfully! Your other devices were logged out.';
                 }
             } catch (Exception $e) {
                 error_log('Password change error: ' . $e->getMessage());
@@ -161,6 +159,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 }
+
+$sessions = $database->fetchAll('SELECT session_token, ip_address, device_type, user_agent, last_activity FROM user_sessions WHERE user_id = ? AND is_active = 1 ORDER BY last_activity DESC LIMIT 20', [$userId]);
 
 // Set default preferences if none exist
 if (!$preferences) {
@@ -543,12 +543,31 @@ if (!$preferences) {
                         </form>
 
                         <div class="mt-5 pt-5 border-t border-white/10">
+                            <h3 class="font-medium text-sm text-white mb-2">Your devices</h3>
+                            <ul class="space-y-2 mb-3">
+                                <?php foreach ($sessions as $session): ?>
+                                    <li class="text-xs text-slate-300">
+                                        <?= htmlspecialchars(ucfirst($session['device_type'] ?? 'desktop')) ?>, <?= htmlspecialchars($session['ip_address'] ?? '') ?>
+                                        <span class="text-slate-400">· <?= hash_equals(sessionKey(), $session['session_token']) ? 'this device' : 'last used ' . date('j M, H:i', strtotime($session['last_activity'])) ?></span>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                            <?php if (count($sessions) > 1): ?>
+                                <form method="post">
+                                    <input type="hidden" name="action" value="end_sessions">
+                                    <button type="submit" class="btn btn-outline btn-sm w-full">Log out all other devices</button>
+                                </form>
+                            <?php endif; ?>
+                            <a href="export_data.php" class="btn btn-outline btn-sm w-full mt-2">Download my data</a>
+                        </div>
+
+                        <div class="mt-5 pt-5 border-t border-white/10">
                             <a href="deactivate_account.php" class="flex items-center justify-between p-3 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 hover:border-red-500/40 transition-all group">
                                 <div class="flex items-center space-x-3">
                                     <i data-lucide="alert-triangle" class="w-4 h-4 text-red-400"></i>
                                     <div>
-                                        <p class="font-medium text-sm text-red-200 group-hover:text-red-100">Deactivate Account</p>
-                                        <p class="text-[10px] text-red-400/70">Temporarily disable access</p>
+                                        <p class="font-medium text-sm text-red-200 group-hover:text-red-100">Pause or delete account</p>
+                                        <p class="text-[10px] text-red-400/70">Stop access, or remove everything</p>
                                     </div>
                                 </div>
                                 <i data-lucide="chevron-right" class="w-4 h-4 text-red-400/50 group-hover:text-red-400 transition-colors"></i>
@@ -568,5 +587,7 @@ if (!$preferences) {
     <?php foreach ($errors as $err): ?>
     <div data-toast="<?= htmlspecialchars($err, ENT_QUOTES) ?>" data-toast-type="error" hidden></div>
     <?php endforeach; ?>
+    <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+    <script>lucide.createIcons();</script>
 </body>
 </html>

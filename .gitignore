@@ -8,8 +8,15 @@
 .env.*.local
 
 # User Uploads (keep structure, ignore content)
-/uploads/evidence/*
-!/uploads/evidence/.gitkeep
+/uploads/
+/storage/
+/logs/
+notification_config.json
+
+# Python
+/venv/
+__pycache__/
+*.whl
 
 # IDE and Editor Files
 .vscode/

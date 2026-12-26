@@ -1,60 +1,48 @@
 <?php
-session_start();
+/** Login with an email address or username, and a password. */
+require_once __DIR__ . '/includes/bootstrap.php';
 
-// If already logged in, go straight to dashboard
-if (isset($_SESSION['user_id'])) {
-    header('Location: dashboard.php');
+function backToLogin(string $error): never {
+    header('Location: index.html?error=' . $error);
     exit;
 }
 
-// Only process POST (form submission)
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $username = trim($_POST['username'] ?? '');
-    $password = trim($_POST['password'] ?? '');
-
-    if (empty($username) || empty($password)) {
-        header('Location: index.html?error=missing');
-        exit;
-    }
-
-    // Connect to DB
-    $host = 'localhost';
-    $db = 'space_login'; // correct DB name with underscore
-    $user = 'root';
-    $pass = '';
-
-    $conn = new mysqli($host, $user, $pass, $db);
-    if ($conn->connect_error) {
-        header('Location: index.html?error=db');
-        exit;
-    }
-
-    // Lookup user by username OR email
-    $stmt = $conn->prepare('SELECT id, password, display_name, email FROM users WHERE username = ? OR email = ? LIMIT 1');
-    $stmt->bind_param('ss', $username, $username);
-    $stmt->execute();
-    $result = $stmt->get_result();
-    $row = $result->fetch_assoc();
-    $stmt->close();
-    $conn->close();
-
-    if ($row && password_verify($password, $row['password'])) {
-        // Set session
-        $_SESSION['user_id'] = $row['id'];
-        $_SESSION['display_name'] = $row['display_name'] ?? $username;
-        $_SESSION['email'] = $row['email'] ?? '';
-        $_SESSION['login_time'] = time();
-        session_regenerate_id(true);
-        header('Location: dashboard.php');
-        exit;
-    }
-    else {
-        header('Location: index.html?error=invalid');
-        exit;
-    }
+if (currentUser()) {
+    header('Location: dashboard.php');
+    exit;
 }
-
-// GET request — just go to login page
-header('Location: index.html');
-exit;
-?>
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: index.html');
+    exit;
+}
+$name = trim((string)($_POST['username'] ?? ''));
+// Earlier versions cut spaces off the password before storing it
+$password = trim((string)($_POST['password'] ?? ''));
+if ($name === '' || $password === '') {
+    backToLogin('missing');
+}
+$limit = 'login ' . strtolower($name) . ' ' . $_SERVER['REMOTE_ADDR'];
+if (!checkRateLimit($limit, 5, 300) || !checkRateLimit('login ' . $_SERVER['REMOTE_ADDR'], 50, 300)) {
+    backToLogin('limit');
+}
+try {
+    $db = new Database();
+    $user = $db->fetchOne('SELECT id, email, display_name, is_admin, status, is_active, password FROM users WHERE username = ? OR email = ? LIMIT 1', [$name, $name]);
+    // Always check a password, so the time does not tell which accounts exist
+    $hash = ($user['password'] ?? '') ?: '$2y$10$abcdefghijklmnopqrstuuCAjsZkOTEpR0fYzIYEXWSZJ3E9l5RLe';
+    if (!password_verify($password, $hash) || !$user) {
+        backToLogin('invalid');
+    }
+    if (loginProblem($user)) {
+        backToLogin('inactive');
+    }
+    clearRateLimit($limit);
+    if (password_needs_rehash($hash, PASSWORD_DEFAULT)) {
+        $db->update('UPDATE users SET password = ? WHERE id = ?', [password_hash($password, PASSWORD_DEFAULT), $user['id']]);
+    }
+    loginUser($db, $user);
+} catch (Exception $e) {
+    error_log('Login error: ' . $e->getMessage());
+    backToLogin('db');
+}
+header('Location: dashboard.php');

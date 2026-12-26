@@ -1,24 +1,19 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/uploads.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
 // Include database handler
-require_once 'includes/Database.php';
-require_once 'includes/broadcast_map_update.php';
 
 // Initialize database
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
 // Get user ID from session
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 $message = '';
 $error = '';
@@ -39,7 +34,7 @@ if (isset($_POST['action']) && $_POST['action'] === 'report_incident') {
         // --- End Modification ---
 
         foreach ($requiredFields as $field) {
-            if (empty(trim($_POST[$field]))) {
+            if (empty(trim($_POST[$field] ?? ''))) {
                 $friendlyName = $field;
                 if ($field === 'incident_date') $friendlyName = 'Incident Date';
                 if ($field === 'location_name') $friendlyName = 'Location Name';
@@ -49,82 +44,40 @@ if (isset($_POST['action']) && $_POST['action'] === 'report_incident') {
         }
 
         // Validate description length
-        if (strlen(trim($_POST['description'])) < 50) {
+        if (mb_strlen(trim($_POST['description'] ?? '')) < 50) {
             $errors[] = "Description must be at least 50 characters long.";
         }
 
         // Validate title length
-        if (strlen(trim($_POST['title'])) < 10) {
+        if (mb_strlen(trim($_POST['title'] ?? '')) < 10) {
             $errors[] = "Title must be at least 10 characters long.";
         }
 
         // Validate category
         $validCategories = ['harassment', 'assault', 'theft', 'vandalism', 'stalking', 'cyberbullying', 'discrimination', 'other'];
-        if (!in_array($_POST['category'], $validCategories)) {
+        if (!in_array($_POST['category'] ?? '', $validCategories)) {
             $errors[] = "Please select a valid category.";
         }
 
         // Validate severity
         $validSeverities = ['low', 'medium', 'high', 'critical'];
-        if (!in_array($_POST['severity'], $validSeverities)) {
+        if (!in_array($_POST['severity'] ?? '', $validSeverities)) {
             $errors[] = "Please select a valid severity level.";
         }
 
-        // Handle file uploads (code omitted for brevity, no changes from your file)
+        // Files are only stored when the rest of the form is fine
         $evidenceFiles = [];
-        if (!empty($_FILES['evidence_files']['name'][0])) {
-            $uploadDir = 'uploads/evidence/';
-            if (!is_dir($uploadDir)) {
-                mkdir($uploadDir, 0755, true);
+        if (empty($errors)) {
+            foreach (uploadedFiles($_FILES['evidence_files'] ?? []) as $upload) {
+                try {
+                    $evidenceFiles[] = storeUpload($upload, 'evidence');
+                } catch (RuntimeException $e) {
+                    $errors[] = $e->getMessage();
+                }
             }
-            $allowedTypes = [
-                'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp',
-                'application/pdf', 'text/plain', 'application/msword',
-                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                'video/mp4', 'video/mpeg', 'video/quicktime', 'video/x-msvideo',
-                'video/x-ms-wmv', 'video/webm', 'video/ogg', 'video/3gpp', 'video/x-flv'
-            ];
-            $maxImageSize = 5 * 1024 * 1024; // 5MB
-            $maxDocSize = 10 * 1024 * 1024; // 10MB
-            $maxVideoSize = 100 * 1024 * 1024; // 100MB
-
-            foreach ($_FILES['evidence_files']['tmp_name'] as $key => $tmp_name) {
-                if ($_FILES['evidence_files']['error'][$key] === UPLOAD_ERR_OK) {
-                    $fileName = $_FILES['evidence_files']['name'][$key];
-                    $fileType = $_FILES['evidence_files']['type'][$key];
-                    $fileSize = $_FILES['evidence_files']['size'][$key];
-                    $fileExtension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
-                    $allowedExtensions = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'txt', 'doc', 'docx',
-                                         'mp4', 'mpeg', 'mov', 'avi', 'wmv', 'webm', 'ogg', '3gp', 'flv'];
-
-                    if (!in_array($fileExtension, $allowedExtensions) || !in_array($fileType, $allowedTypes)) {
-                        $errors[] = "File type not allowed: " . $fileName;
-                        continue;
-                    }
-
-                    $maxSize = $maxImageSize;
-                    if (strpos($fileType, 'video/') === 0) $maxSize = $maxVideoSize;
-                    elseif (strpos($fileType, 'application/') === 0 || strpos($fileType, 'text/') === 0) $maxSize = $maxDocSize;
-
-                    if ($fileSize > $maxSize) {
-                        $maxSizeMB = round($maxSize / (1024 * 1024));
-                        $errors[] = "File too large: " . $fileName . " (max " . $maxSizeMB . "MB)";
-                        continue;
-                    }
-
-                    $uniqueFileName = uniqid() . '_' . time() . '_' . preg_replace('/[^a-zA-Z0-9._-]/', '_', $fileName);
-                    $filePath = $uploadDir . $uniqueFileName;
-
-                    if (move_uploaded_file($tmp_name, $filePath)) {
-                        $evidenceFiles[] = [
-                            'path' => $filePath, 'name' => $fileName, 'type' => $fileType,
-                            'size' => $fileSize, 'extension' => $fileExtension
-                        ];
-                    } else {
-                        $errors[] = "Failed to upload: " . $fileName;
-                    }
-                } elseif ($_FILES['evidence_files']['error'][$key] !== UPLOAD_ERR_NO_FILE) {
-                    $errors[] = "Upload error for " . ($_FILES['evidence_files']['name'][$key] ?? 'file');
+            if (!empty($errors)) {
+                foreach ($evidenceFiles as $file) {
+                    @unlink(__DIR__ . '/' . $file['path']);
                 }
             }
         }
@@ -141,8 +94,8 @@ if (isset($_POST['action']) && $_POST['action'] === 'report_incident') {
             'category' => $_POST['category'],
             'severity' => $_POST['severity'],
             'location_name' => $_POST['location_name'] ?? null,
-            'latitude' => $_POST['latitude'] ?? null,
-            'longitude' => $_POST['longitude'] ?? null,
+            'latitude' => is_numeric($_POST['latitude'] ?? '') ? (float)$_POST['latitude'] : null,
+            'longitude' => is_numeric($_POST['longitude'] ?? '') ? (float)$_POST['longitude'] : null,
             'address' => $_POST['address'] ?? null,
             'incident_date' => $_POST['incident_date'] ?? null,
             // --- 2. PHP DATA HANDLING ---
@@ -158,49 +111,6 @@ if (isset($_POST['action']) && $_POST['action'] === 'report_incident') {
         $reportId = $models->createIncidentReport($reportData);
 
         if ($reportId) {
-            // Update incident zone status (triggered automatically by database trigger, but also call API to ensure)
-            if (!empty($reportData['location_name']) && !empty($reportData['latitude']) && !empty($reportData['longitude'])) {
-                try {
-                    // Call API to update zone (database trigger should handle it, but this ensures it)
-                    $apiUrl = 'http://localhost:3000/api/incident-zones/update';
-                    $ch = curl_init($apiUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_POST, true);
-                    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode([
-                        'zone_name' => $reportData['location_name'],
-                        'area_name' => $reportData['address'] ?? $reportData['location_name'],
-                        'latitude' => $reportData['latitude'],
-                        'longitude' => $reportData['longitude'],
-                        'incident_date' => $reportData['incident_date'] ?? date('Y-m-d H:i:s')
-                    ]));
-                    curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: application/json']);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 2); // 2 second timeout
-                    curl_exec($ch);
-                    curl_close($ch);
-                } catch (Exception $e) {
-                    // Silently fail - database trigger will handle it
-                    error_log('Zone update API call failed: ' . $e->getMessage());
-                }
-            }
-
-            // Broadcast real-time map update
-            try {
-                broadcastNewIncident([
-                    'id' => $reportId,
-                    'title' => $reportData['title'],
-                    'latitude' => $reportData['latitude'],
-                    'longitude' => $reportData['longitude'],
-                    'location_name' => $reportData['location_name'],
-                    'severity' => $reportData['severity'],
-                    'status' => 'pending',
-                    'category' => $reportData['category'],
-                    'reported_date' => $reportData['incident_date'] ?? date('Y-m-d H:i:s')
-                ]);
-            } catch (Exception $e) {
-                // Silently fail - don't break the main flow
-                error_log('Broadcast error: ' . $e->getMessage());
-            }
-
             // Create notification for the user
             $models->createNotification([
                 'user_id' => $userId,
@@ -732,8 +642,7 @@ $draft = $_SESSION['report_draft'] ?? null;
                     // Add admin link if user is admin
                     if ($userId) {
                         try {
-                            $adminCheck = $database->fetchOne("SELECT email FROM users WHERE id = ?", [$userId]);
-                            if ($adminCheck && (strpos(strtolower($adminCheck['email'] ?? ''), 'admin') !== false || strtolower($adminCheck['email'] ?? '') === 'admin@safespace.com')) {
+                            if (isAdmin()) {
                                 echo '<a href="admin_dashboard.php" class="text-white/70 hover:text-white transition-colors duration-200 flex items-center gap-1">
                                     <i data-lucide="shield-check" class="w-4 h-4"></i>
                                     <span>Admin</span>

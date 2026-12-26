@@ -1,91 +1,39 @@
 <?php
-session_start();
-require_once __DIR__ . '/includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 $error = '';
 $success = '';
 
-// Handle login
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['admin_login'])) {
-    $email = trim($_POST['email'] ?? '');
-    $password = $_POST['password'] ?? '';
-
-    if (empty($email) || empty($password)) {
-        $error = 'Email and password are required';
-    } else {
-        try {
-            $database = new Database();
-
-            // Check if user exists and is admin
-            $user = $database->fetchOne(
-                "SELECT id, email, password, display_name, is_admin FROM users WHERE email = ?",
-                [$email]
-            );
-
-            if ($user) {
-                // STRICT: Only check is_admin field in database
-                $isAdmin = false;
-
-                // Check is_admin field - must be exactly 1
-                if (isset($user['is_admin']) && $user['is_admin'] == 1) {
-                    $isAdmin = true;
-                }
-
-                if ($isAdmin) {
-                    // Verify password
-                    if (isset($user['password']) && password_verify($password, $user['password'])) {
-                        // Set session
-                        $_SESSION['user_id'] = $user['id'];
-                        $_SESSION['admin_name'] = $user['display_name'] ?? $user['email'];
-                        $_SESSION['email'] = $user['email'];
-                        $_SESSION['is_admin'] = true;
-
-                        // Update last login
-                        $database->update(
-                            "UPDATE users SET last_login = NOW() WHERE id = ?",
-                            [$user['id']]
-                        );
-
-                        // Log admin login
-                        if ($database->tableExists('audit_logs')) {
-                            try {
-                                $database->insert(
-                                    "INSERT INTO audit_logs (user_id, action, table_name, record_id, new_values, created_at)
-                                     VALUES (?, ?, ?, ?, ?, NOW())",
-                                    [
-                                        $user['id'],
-                                        'admin_login',
-                                        'users',
-                                        $user['id'],
-                                        json_encode(['login_time' => date('Y-m-d H:i:s'), 'ip' => $_SERVER['REMOTE_ADDR'] ?? ''])
-                                    ]
-                                );
-                            } catch (Exception $e) {
-                                // Silently fail audit logging
-                            }
-                        }
-
-                        header('Location: admin_dashboard.php');
-                        exit;
-                    } else {
-                        $error = 'Invalid password';
-                    }
-                } else {
-                    $error = 'Access denied. Admin privileges required.';
-                }
-            } else {
-                $error = 'Invalid email or password';
-            }
-        } catch (Exception $e) {
-            $error = 'Login failed: ' . $e->getMessage();
-        }
-    }
-}
-
-// If already logged in as admin, redirect
-if (isset($_SESSION['user_id']) && isset($_SESSION['is_admin'])) {
+if (isAdmin()) {
     header('Location: admin_dashboard.php');
     exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $email = trim((string)($_POST['email'] ?? ''));
+    $limit = 'admin-login ' . $_SERVER['REMOTE_ADDR'];
+    try {
+        if (!checkRateLimit($limit, 5, 300)) {
+            throw new RuntimeException('Too many attempts. Please wait 5 minutes.');
+        }
+        $database = new Database();
+        $user = $database->fetchOne('SELECT id, email, password, display_name, is_admin, status, is_active FROM users WHERE email = ?', [$email]);
+        // One message for every reason: it must not tell who is an admin
+        if (!$user || !password_verify((string)($_POST['password'] ?? ''), (string)$user['password']) || (int)$user['is_admin'] !== 1 || loginProblem($user)) {
+            throw new RuntimeException('Invalid email or password');
+        }
+        clearRateLimit($limit);
+        loginUser($database, $user);
+        $database->insert("INSERT INTO audit_logs (user_id, action, table_name, record_id, new_values, created_at) VALUES (?, 'admin_login', 'users', ?, ?, NOW())",
+            [$user['id'], $user['id'], json_encode(['ip' => $_SERVER['REMOTE_ADDR'] ?? ''])]);
+        header('Location: admin_dashboard.php');
+        exit;
+    } catch (RuntimeException $e) {
+        $error = $e->getMessage();
+    } catch (Exception $e) {
+        error_log('Admin login error: ' . $e->getMessage());
+        $error = 'The login does not work right now.';
+    }
 }
 ?>
 <!DOCTYPE html>

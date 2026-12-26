@@ -1,16 +1,10 @@
 <?php
-session_start();
-require_once 'includes/Database.php';
+require_once __DIR__ . '/includes/bootstrap.php';
 
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 $action = $_POST['action'] ?? $_GET['action'] ?? '';
 
@@ -18,14 +12,11 @@ switch ($action) {
     case 'create_alert':
         $data = [
             'user_id' => $userId,
-            'trigger_method' => $_POST['trigger_method'] ?? 'app_button',
+            'trigger_method' => 'app_button',
             'location_name' => $_POST['location_name'] ?? null,
-            'latitude' => !empty($_POST['latitude']) ? floatval($_POST['latitude']) : null,
-            'longitude' => !empty($_POST['longitude']) ? floatval($_POST['longitude']) : null,
+            'latitude' => is_numeric($_POST['latitude'] ?? '') ? floatval($_POST['latitude']) : null,
+            'longitude' => is_numeric($_POST['longitude'] ?? '') ? floatval($_POST['longitude']) : null,
             'message' => trim($_POST['message'] ?? ''),
-            'police_notified' => isset($_POST['police_notified']) ? 1 : 0,
-            'ambulance_notified' => isset($_POST['ambulance_notified']) ? 1 : 0,
-            'fire_service_notified' => isset($_POST['fire_service_notified']) ? 1 : 0,
             'notify_emergency_contacts' => isset($_POST['emergency_contacts_notified']) && $_POST['emergency_contacts_notified'] == '1'
         ];
 
@@ -38,65 +29,14 @@ switch ($action) {
             // Notify community members within 5km radius if location is available
             if ($panicAlert && $panicAlert['latitude'] && $panicAlert['longitude']) {
                 try {
-                    error_log("=== PANIC ALERT COMMUNITY NOTIFICATION START ===");
-                    error_log("Panic Alert ID: " . $alertId);
-                    error_log("Location: " . $panicAlert['latitude'] . ", " . $panicAlert['longitude']);
 
                     // Find nearby users within 5km (5000 meters)
-                    $nearbyUsers = $database->fetchAll(
-                        "CALL find_nearby_users(?, ?, ?, ?)",
-                        [
-                            $panicAlert['latitude'],
-                            $panicAlert['longitude'],
-                            5000, // 5km radius in meters
-                            $userId // Exclude the user who triggered the alert
-                        ]
-                    );
-
-                    error_log("Nearby users found: " . count($nearbyUsers));
-
-                    // Create a community alert for this panic event
-                    $communityAlertId = $models->createAlert([
-                        'title' => '🚨 Emergency Alert Nearby',
-                        'description' => 'Someone in your area needs immediate help! This is an emergency panic alert.',
-                        'type' => 'emergency',
-                        'severity' => 'critical',
-                        'location_name' => $panicAlert['location_name'] ?? 'Unknown Location',
-                        'latitude' => $panicAlert['latitude'],
-                        'longitude' => $panicAlert['longitude'],
-                        'radius_km' => 5.0,
-                        'source_type' => 'community',
-                        'source_user_id' => $userId,
-                        'related_report_id' => null
-                    ]);
-
-                    // Broadcast panic alert to nearby users via WebSocket
-                    require_once __DIR__ . '/includes/broadcast_map_update.php';
-
-                    $broadcastData = [
-                        'id' => $alertId,
-                        'community_alert_id' => $communityAlertId,
-                        'title' => '🚨 Emergency Alert Nearby',
-                        'description' => 'Someone needs immediate help!',
-                        'latitude' => $panicAlert['latitude'],
-                        'longitude' => $panicAlert['longitude'],
-                        'location_name' => $panicAlert['location_name'] ?? 'Unknown Location',
-                        'severity' => 'critical',
-                        'type' => 'emergency',
-                        'triggered_at' => $panicAlert['triggered_at'],
-                        'nearby_users_count' => is_array($nearbyUsers) ? count($nearbyUsers) : 0
-                    ];
-
-                    error_log("Broadcasting panic alert: " . json_encode($broadcastData));
-
-                    if (function_exists('broadcastPanicAlert')) {
-                        $broadcastResult = broadcastPanicAlert($broadcastData);
-                        error_log("Broadcast result: " . ($broadcastResult ? 'SUCCESS' : 'FAILED'));
-                    } else {
-                        // Fallback to regular broadcast
-                        $broadcastResult = broadcastMapUpdate('panic_alert', $broadcastData);
-                        error_log("Broadcast result (fallback): " . ($broadcastResult ? 'SUCCESS' : 'FAILED'));
-                    }
+                    $nearbyCount = (int)$database->fetchOne(
+                        'SELECT COUNT(*) AS count FROM users u LEFT JOIN user_alert_settings s ON s.user_id = u.id
+                         WHERE u.id != ? AND u.last_location_update > DATE_SUB(NOW(), INTERVAL 1 DAY) AND COALESCE(s.allow_community_alerts, 1) = 1
+                           AND ST_Distance_Sphere(POINT(u.current_longitude, u.current_latitude), POINT(?, ?)) <= 5000',
+                        [$userId, $panicAlert['longitude'], $panicAlert['latitude']]
+                    )['count'];
 
                     // Log community notification in audit logs
                     $database->insert(
@@ -109,13 +49,11 @@ switch ($action) {
                             $alertId,
                             json_encode([
                                 'broadcast_radius' => 5000,
-                                'nearby_users_count' => is_array($nearbyUsers) ? count($nearbyUsers) : 0,
+                                'nearby_users_count' => $nearbyCount,
                                 'community_alert_id' => $communityAlertId
                             ])
                         ]
                     );
-
-                    error_log("=== PANIC ALERT COMMUNITY NOTIFICATION END ===");
 
                 } catch (Exception $e) {
                     error_log("PANIC ALERT ERROR: " . $e->getMessage());
@@ -125,7 +63,7 @@ switch ($action) {
                 error_log("PANIC ALERT: No location data available for alert ID: " . $alertId);
             }
 
-            header('Location: panic_button.php?success=1');
+            header('Location: panic_button.php?alert=' . $alertId);
             exit;
         } else {
             header('Location: panic_button.php?error=1');

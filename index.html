@@ -88,6 +88,7 @@
         animation-delay: 1s;
       "></div>
   <script src="portal-effect.js"></script>
+  <script src="js/firebase-login.js"></script>
   <script>
     const firebaseConfig = {
       apiKey: 'AIzaSyAjkHWsT9fxdbeQa-Udfu8KZxUjRA5EC4k',
@@ -107,117 +108,28 @@
       const msgs = {
         'invalid': '❌ Invalid email/username or password. Please try again.',
         'missing': '⚠️ Please fill in both email and password.',
-        'db': '⚠️ Database connection error. Make sure XAMPP MySQL is running.'
+        'limit': '⏳ Too many attempts. Please wait 5 minutes.',
+        'inactive': '⛔ This account is suspended or deactivated.',
+        'db': '⚠️ The login does not work right now. Please try again later.'
       };
       errBox.textContent = msgs[err] || '❌ Login failed. Please try again.';
       errBox.style.display = 'block';
     }
 
-    document
-      .getElementById('googleLoginBtn')
-      .addEventListener('click', function () {
-        const provider = new firebase.auth.GoogleAuthProvider();
-        firebase
-          .auth()
-          .signInWithPopup(provider)
-          .then((result) => {
-            const user = result.user;
-            // Sync with MySQL
-            fetch('firebase_login.php', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: user.email,
-                displayName: user.displayName || '',
-                uid: user.uid,
-                provider: user.providerData[0]?.providerId || 'google',
-              }),
-            })
-              .then((res) => res.json())
-              .then((data) => {
-                if (data.success) {
-                  window.location.href = 'dashboard.php';
-                } else {
-                  alert('MySQL sync failed: ' + data.message);
-                }
-              });
-          })
-          .catch((error) => {
-            alert(error.message);
-          });
-      });
-    document
-      .getElementById('facebookLoginBtn')
-      .addEventListener('click', function () {
-        const provider = new firebase.auth.FacebookAuthProvider();
-        firebase
-          .auth()
-          .signInWithPopup(provider)
-          .then((result) => {
-            const user = result.user;
-            // Sync with MySQL
-            fetch('firebase_login.php', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: user.email,
-                displayName: user.displayName || '',
-                uid: user.uid,
-                provider: user.providerData[0]?.providerId || 'facebook',
-              }),
-            })
-              .then((res) => res.json())
-              .then((data) => {
-                if (data.success) {
-                  window.location.href = 'dashboard.php';
-                } else {
-                  alert('MySQL sync failed: ' + data.message);
-                }
-              });
-          })
-          .catch((error) => {
-            alert(error.message);
-          });
-      });
-    document
-      .getElementById('githubLoginBtn')
-      .addEventListener('click', function () {
-        const provider = new firebase.auth.GithubAuthProvider();
-        firebase
-          .auth()
-          .signInWithPopup(provider)
-          .then((result) => {
-            const user = result.user;
-            // Sync with MySQL
-            fetch('firebase_login.php', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                email: user.email,
-                displayName: user.displayName || '',
-                uid: user.uid,
-                provider: user.providerData[0]?.providerId || 'github',
-              }),
-            })
-              .then((res) => res.json())
-              .then((data) => {
-                if (data.success) {
-                  window.location.href = 'dashboard.php';
-                } else {
-                  alert('MySQL sync failed: ' + data.message);
-                }
-              });
-          })
-          .catch((error) => {
-            alert(error.message);
-          });
-      });
-    document
-      .getElementById('forgotPasswordLink')
-      .addEventListener('click', function (e) {
-        // Redirect to the dedicated forgot password page
-        window.location.href = 'forgot_password.html';
-      });
+    function showLoginError(message) {
+      errBox.textContent = message;
+      errBox.style.display = 'block';
+    }
+    const providers = {
+      googleLoginBtn: 'GoogleAuthProvider',
+      facebookLoginBtn: 'FacebookAuthProvider',
+      githubLoginBtn: 'GithubAuthProvider',
+    };
+    for (const [button, provider] of Object.entries(providers)) {
+      document.getElementById(button).addEventListener('click', () =>
+        firebaseSignIn(new firebase.auth[provider](), showLoginError)
+      );
+    }
   </script>
 </body>
 

@@ -1,3 +1,5 @@
+> This describes the first version. The Node.js and WebSocket servers and some files named here are gone, see [README.md](README.md).
+
 # SafeSpace Project - সম্পূর্ণ আর্কিটেকচার ডকুমেন্টেশন
 
 > **প্রজেক্ট নাম**: SafeSpace - Women Safety & Incident Reporting Platform

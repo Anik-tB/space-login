@@ -1,15 +1,14 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
 
 // Include database handler
-require_once 'includes/Database.php'; // Make sure this path is correct
 
 // Initialize database
 $database = new Database();
 $models = new SafeSpaceModels($database); // We still need this for the database connection
 
 // Get user ID from session
-$userId = $_SESSION['user_id'] ?? 1; // You are User #1
+$userId = requireLogin();
 
 // --- MODIFICATION: Fetch reports directly from the database ---
 // 1. Define the SQL query

@@ -1,26 +1,14 @@
 <?php
+require_once __DIR__ . '/../includes/bootstrap.php';
 /**
  * Get Nearby Emergency Alerts API
  * Returns active panic alerts within user's specified radius
  */
 
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, OPTIONS');
-
-session_start();
-require_once '../includes/Database.php';
 
 // Check authentication
-$userId = $_SESSION['user_id'] ?? null;
-if (!$userId) {
-    http_response_code(401);
-    echo json_encode([
-        'success' => false,
-        'error' => 'Unauthorized. Please login.'
-    ]);
-    exit;
-}
+$userId = requireLogin();
 
 // Get parameters
 $userLat = isset($_GET['lat']) ? floatval($_GET['lat']) : null;

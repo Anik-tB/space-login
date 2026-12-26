@@ -1,20 +1,14 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 $lang = $_SESSION['lang'] ?? 'en';
 $lang_file = $lang === 'bn' ? 'lang_bn.php' : 'lang_en.php';
 $L = include($lang_file);
 
-require_once 'includes/Database.php';
-
 $database = new Database();
 $models = new SafeSpaceModels($database);
 
-$userId = $_SESSION['user_id'] ?? null;
-
-if (!$userId) {
-    header('Location: login.html');
-    exit;
-}
+$userId = requireLogin();
 
 // Get filters
 $statusFilter = $_GET['status'] ?? '';
@@ -159,8 +153,7 @@ if (isset($_GET['left'])) {
                     // Add admin link if user is admin
                     if ($userId) {
                         try {
-                            $adminCheck = $database->fetchOne("SELECT email FROM users WHERE id = ?", [$userId]);
-                            if ($adminCheck && (strpos(strtolower($adminCheck['email'] ?? ''), 'admin') !== false || strtolower($adminCheck['email'] ?? '') === 'admin@safespace.com')) {
+                            if (isAdmin()) {
                                 echo '<a href="admin_dashboard.php" class="text-white/70 hover:text-white transition-colors duration-200 flex items-center gap-1">
                                     <i data-lucide="shield-check" class="w-4 h-4"></i>
                                     <span>Admin</span>

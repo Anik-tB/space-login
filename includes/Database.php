@@ -11,7 +11,11 @@
  * Note: The 'nid' column has been removed from users table. Use 'nid_number' instead.
  */
 
+require_once __DIR__ . '/config.php';
+
 class Database {
+    /** One connection for the whole request */
+    private static $shared = null;
     private $conn;
     private $host;
     private $user;
@@ -19,11 +23,11 @@ class Database {
     private $db;
 
     public function __construct() {
-        $this->host = getenv('SPACE_DB_HOST') ?: 'localhost';
-        // Use XAMPP default 'root' and empty password
-        $this->user = getenv('SPACE_DB_USER') ?: 'root';
-        $this->pass = getenv('SPACE_DB_PASS') ?: '';
-        $this->db = getenv('SPACE_DB_NAME') ?: 'space_login';
+        // SPACE_DB_* are the names of older setups
+        $this->host = config('SPACE_DB_HOST') ?? config('DB_HOST', 'localhost');
+        $this->user = config('SPACE_DB_USER') ?? config('DB_USER', 'root');
+        $this->pass = config('SPACE_DB_PASS') ?? config('DB_PASSWORD', '');
+        $this->db = config('SPACE_DB_NAME') ?? config('DB_NAME', 'space_login');
         $this->connect();
     }
 
@@ -31,6 +35,10 @@ class Database {
      * Establish database connection
      */
     private function connect() {
+        if (self::$shared) {
+            $this->conn = self::$shared;
+            return;
+        }
         try {
             $this->conn = new mysqli($this->host, $this->user, $this->pass, $this->db);
 
@@ -39,7 +47,11 @@ class Database {
             }
 
             // Set charset to utf8mb4
-            $this->conn->set_charset("utf8mb4");
+            $this->conn->set_charset('utf8mb4');
+            $this->conn->query('SET collation_connection = utf8mb4_general_ci');
+            // Dates in the database and dates in PHP mean the same moment
+            $this->conn->query("SET time_zone = '" . (new DateTime('now', new DateTimeZone(config('APP_TIMEZONE', 'Asia/Dhaka'))))->format('P') . "'");
+            self::$shared = $this->conn;
 
         } catch (Exception $e) {
             error_log('Database connection error: ' . $e->getMessage());
@@ -70,14 +82,15 @@ class Database {
                 $bindParams = [];
 
                 foreach ($params as $param) {
+                    if (is_bool($param)) {
+                        $param = (int)$param;
+                    }
                     if (is_int($param)) {
                         $types .= 'i';
                     } elseif (is_float($param)) {
                         $types .= 'd';
-                    } elseif (is_string($param)) {
-                        $types .= 's';
                     } else {
-                        $types .= 'b';
+                        $types .= 's';
                     }
                     $bindParams[] = $param;
                 }
@@ -91,7 +104,7 @@ class Database {
 
         } catch (Exception $e) {
             error_log('Database query error: ' . $e->getMessage() . ' | SQL: ' . $sql);
-            throw new Exception('Database operation failed: ' . $e->getMessage());
+            throw new Exception('Database operation failed', 0, $e);
         }
     }
 
@@ -111,6 +124,13 @@ class Database {
         $stmt = $this->query($sql, $params);
         $result = $stmt->get_result();
         return $result->fetch_all(MYSQLI_ASSOC);
+    }
+
+    /**
+     * Run a statement and return the number of changed rows
+     */
+    public function execute($sql, $params = []) {
+        return $this->update($sql, $params);
     }
 
     /**
@@ -166,6 +186,7 @@ class Database {
     public function close() {
         if ($this->conn) {
             $this->conn->close();
+            self::$shared = null;
         }
     }
 
@@ -244,53 +265,6 @@ class Database {
         return $stats;
     }
 
-    /**
-     * Backup database (basic implementation)
-     */
-    public function backup($filename = null) {
-        if (!$filename) {
-            $filename = 'safespace_backup_' . date('Y-m-d_H-i-s') . '.sql';
-        }
-
-        $tables = [];
-        $result = $this->executeRaw("SHOW TABLES");
-
-        while ($row = $result->fetch_array()) {
-            $tables[] = $row[0];
-        }
-
-        $backup = '';
-
-        foreach ($tables as $table) {
-            // Get create table statement
-            $result = $this->executeRaw("SHOW CREATE TABLE `$table`");
-            $row = $result->fetch_array();
-            $backup .= "\n\n" . $row[1] . ";\n\n";
-
-            // Get table data
-            $result = $this->executeRaw("SELECT * FROM `$table`");
-            while ($row = $result->fetch_array()) {
-                $backup .= "INSERT INTO `$table` VALUES (";
-                foreach ($row as $data) {
-                    $backup .= "'" . $this->escape($data) . "',";
-                }
-                $backup = rtrim($backup, ',');
-                $backup .= ");\n";
-            }
-        }
-
-        return $backup;
-    }
-
-
-
-
-    /**
-     * Destructor to ensure connection is closed
-     */
-    public function __destruct() {
-        $this->close();
-    }
 }
 
 /**
@@ -421,6 +395,13 @@ class SafeSpaceModels {
         if (isset($data['resolved_at'])) {
             $updateFields[] = "resolved_at = ?";
             $params[] = $data['resolved_at'];
+        }
+
+        foreach (['title', 'description', 'category', 'severity', 'location_name', 'address', 'latitude', 'longitude', 'incident_date', 'witness_count', 'is_anonymous', 'is_public'] as $field) {
+            if (array_key_exists($field, $data)) {
+                $updateFields[] = "$field = ?";
+                $params[] = $data[$field];
+            }
         }
 
         if (empty($updateFields)) {
@@ -716,27 +697,6 @@ class SafeSpaceModels {
      * Statistics Operations
      */
 
-    /**
-     * OPTIMIZED: Get all dashboard counts in a SINGLE query (replaces 5 separate COUNT queries)
-     * This is ~5x faster than getDashboardStats() for dashboard page load.
-     */
-    public function getDashboardData() {
-        $sql = "SELECT
-            (SELECT COUNT(*) FROM incident_reports) AS total_reports,
-            (SELECT COUNT(*) FROM incident_reports
-              WHERE reported_date >= DATE_SUB(NOW(), INTERVAL 30 DAY)) AS recent_reports,
-            (SELECT COUNT(*) FROM alerts WHERE is_active = 1) AS active_alerts,
-            (SELECT COUNT(*) FROM safe_spaces WHERE status = 'active') AS safe_spaces,
-            (SELECT COUNT(*) FROM users) AS total_users";
-        $result = $this->db->fetchOne($sql);
-        return $result ?: [
-            'total_reports'  => 0,
-            'recent_reports' => 0,
-            'active_alerts'  => 0,
-            'safe_spaces'    => 0,
-            'total_users'    => 0,
-        ];
-    }
 
     /**
      * Statistics Operations (original — kept for backward compatibility)
@@ -771,83 +731,11 @@ class SafeSpaceModels {
         return $stats;
     }
 
-    public function getReportCategories() {
-        $sql = "SELECT category, COUNT(*) as count FROM incident_reports GROUP BY category ORDER BY count DESC";
-        return $this->db->fetchAll($sql);
-    }
 
-  public function getRecentActivity($limit = 10) {
-        $sql = "(SELECT 'report' as type, id, title, reported_date as date, user_id
-                FROM incident_reports
-                WHERE reported_date >= DATE_SUB(NOW(), INTERVAL 7 DAY))
-                UNION ALL
-                (SELECT 'alert' as type, id, title, start_time as date, source_user_id as user_id
-                FROM alerts
-                WHERE start_time >= DATE_SUB(NOW(), INTERVAL 7 DAY))
-                UNION ALL
-                (SELECT 'user' as type, id, email as title, created_at as date, id as user_id
-                FROM users
-                WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY))
-                ORDER BY date DESC LIMIT ?";
-        return $this->db->fetchAll($sql, [$limit]);
-    }
-    /**
-     * Get recent reports for activity feed
-     */
-   public function getRecentReports($limit = 10) {
-        $sql = "SELECT id, title, category, severity, status, reported_date, user_id
-                FROM incident_reports
-                WHERE reported_date >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-                ORDER BY reported_date DESC
-                LIMIT ?";
-        return $this->db->fetchAll($sql, [$limit]);
-    }
 
-    /**
-     * Get recent alerts for activity feed
-     */
- public function getRecentAlerts($limit = 10) {
-        $sql = "SELECT id, title, type, severity, location_name, start_time, source_user_id
-                FROM alerts
-                WHERE is_active = 1
-                AND start_time >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-                ORDER BY start_time DESC
-                LIMIT ?";
-        return $this->db->fetchAll($sql, [$limit]);
-    }
 
-    /**
-     * Get recent user registrations
-     */
-   public function getRecentUsers($limit = 10) {
-        $sql = "SELECT id, email, display_name, provider, created_at
-                FROM users
-                WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
-                ORDER BY created_at DESC
-                LIMIT ?";
-        return $this->db->fetchAll($sql, [$limit]);
-    }
 
-    /**
-     * Get recent disputes
-     */
-    public function getRecentDisputes($limit = 10) {
-        $sql = "SELECT id, user_id, report_id, reason, status, created_at
-                FROM disputes
-                ORDER BY created_at DESC
-                LIMIT ?";
-        return $this->db->fetchAll($sql, [$limit]);
-    }
 
-    /**
-     * Get active user sessions count
-     */
-    public function getActiveSessionsCount() {
-        $sql = "SELECT COUNT(*) as count FROM user_sessions
-                WHERE is_active = 1 AND last_activity > DATE_SUB(NOW(), INTERVAL 30 MINUTE)";
-        $result = $this->db->fetchOne($sql);
-        return $result['count'];
-    }
 
     /**
      * Get user sessions by device type
@@ -873,43 +761,6 @@ class SafeSpaceModels {
         return $this->db->fetchAll($sql, [$limit]);
     }
 
-    /**
-     * Get system performance metrics
-     */
-    public function getSystemPerformanceMetrics() {
-        $metrics = [];
-
-        // Active users (last 30 minutes)
-        $sql = "SELECT COUNT(*) as count FROM user_sessions
-                WHERE is_active = 1 AND last_activity > DATE_SUB(NOW(), INTERVAL 30 MINUTE)";
-        $result = $this->db->fetchOne($sql);
-        $metrics['active_users'] = $result['count'];
-
-        // Today's reports
-        $sql = "SELECT COUNT(*) as count FROM incident_reports
-                WHERE DATE(reported_date) = CURDATE()";
-        $result = $this->db->fetchOne($sql);
-        $metrics['today_reports'] = $result['count'];
-
-        // Average response time (mock calculation - you can implement real calculation)
-        $sql = "SELECT AVG(response_time_minutes) as avg_time FROM incident_reports
-                WHERE response_time_minutes IS NOT NULL AND status = 'resolved'";
-        $result = $this->db->fetchOne($sql);
-        $metrics['avg_response_time'] = $result['avg_time'] ? round($result['avg_time'], 1) : 2.3;
-
-        // Database health (connection test)
-        $metrics['database_health'] = 100; // You can implement real health check
-
-        // System uptime (mock - you can implement real uptime tracking)
-        $metrics['uptime'] = '99.9%';
-
-        // CPU and Memory usage (mock - you can implement real system monitoring)
-        $metrics['cpu_usage'] = rand(20, 50);
-        $metrics['memory_usage'] = rand(60, 80);
-        $metrics['network_usage'] = rand(100, 150);
-
-        return $metrics;
-    }
 
     /**
      * Dispute Operations
@@ -930,17 +781,6 @@ class SafeSpaceModels {
         return $this->db->fetchAll($sql, [$userId]);
     }
 
-    public function getDisputableReports($userId) {
-        // Get reports where the user might be mentioned or involved
-        // This is a simplified version - you might want to implement more sophisticated logic
-        $sql = "SELECT * FROM incident_reports
-                WHERE (description LIKE ? OR title LIKE ?)
-                AND user_id != ?
-                AND status != 'disputed'
-                ORDER BY reported_date DESC";
-        $searchTerm = "%user%"; // You might want to search for the user's name or email
-        return $this->db->fetchAll($sql, [$searchTerm, $searchTerm, $userId]);
-    }
 
     public function getDisputeById($id) {
         $sql = "SELECT * FROM disputes WHERE id = ?";
@@ -2940,6 +2780,19 @@ public function getMissingPersonAlerts($filters = []) {
         ]);
 
         if ($alertId) {
+            // People nearby see it in the community alerts, without a name
+            if (isset($data['latitude'], $data['longitude'])) {
+                $communityId = $this->createAlert([
+                    'title' => 'Emergency nearby',
+                    'description' => 'Someone in your area needs help now.',
+                    'type' => 'emergency', 'severity' => 'critical',
+                    'location_name' => $data['location_name'] ?? 'Unknown location',
+                    'latitude' => $data['latitude'], 'longitude' => $data['longitude'], 'radius_km' => 5.0,
+                    'source_type' => 'community', 'source_user_id' => $data['user_id'], 'related_report_id' => null
+                ]);
+                $this->db->update('UPDATE panic_alerts SET community_alert_id = ? WHERE id = ?', [$communityId, $alertId]);
+            }
+
             // Notify emergency contacts only if enabled (default to true if not specified)
             $shouldNotifyContacts = $data['notify_emergency_contacts'] ?? true;
             $contactsNotified = 0;
@@ -2998,26 +2851,29 @@ public function getMissingPersonAlerts($filters = []) {
             $params[] = $responseTime;
         }
 
+        if ($status === 'resolved' || $status === 'false_alarm') {
+            $this->db->update('UPDATE alerts a JOIN panic_alerts p ON p.community_alert_id = a.id SET a.is_active = 0, a.end_time = NOW() WHERE p.id = ?', [$id]);
+        }
+
         $params[] = $id;
         $sql = "UPDATE panic_alerts SET " . implode(", ", $updateFields) . " WHERE id = ?";
         return $this->db->update($sql, $params);
     }
 
+    /** Returns how many contacts at least one message really went out to. */
     private function notifyEmergencyContacts($alertId, $userId) {
-        $contacts = $this->getUserEmergencyContacts($userId, ['is_active' => 1]);
-        $notifiedCount = 0;
-
-        foreach ($contacts as $contact) {
-            $notificationMethods = explode(',', $contact['notification_methods'] ?? 'sms,call');
-
-            foreach ($notificationMethods as $method) {
-                $method = trim($method);
-                $this->createPanicNotification($alertId, $contact['id'], $method, $contact['phone_number']);
-                $notifiedCount++;
+        foreach ($this->getUserEmergencyContacts($userId, ['is_active' => 1]) as $contact) {
+            foreach (array_filter(array_map('trim', explode(',', $contact['notification_methods'] ?: 'sms,call'))) as $method) {
+                try {
+                    $this->createPanicNotification($alertId, $contact['id'], $method, $contact['phone_number']);
+                } catch (Exception $e) {
+                    // One bad contact must not keep the others from being told
+                    error_log("Could not notify contact {$contact['id']}: " . $e->getMessage());
+                }
             }
         }
-
-        return $notifiedCount;
+        $reached = $this->db->fetchOne("SELECT COUNT(DISTINCT contact_id) AS count FROM panic_notifications WHERE panic_alert_id = ? AND status IN ('sent', 'delivered')", [$alertId]);
+        return (int)$reached['count'];
     }
 
     public function createPanicNotification($alertId, $contactId, $notificationType, $recipient, $message = null) {

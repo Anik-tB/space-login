@@ -1,35 +1,19 @@
 <?php
-session_start();
+require_once __DIR__ . '/includes/bootstrap.php';
+
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: POST, GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    exit(0);
-}
-
-require_once __DIR__ . '/includes/Database.php';
 
 // STRICT ADMIN AUTHENTICATION
-$userId = $_SESSION['user_id'] ?? null;
-if (!$userId || !isset($_SESSION['is_admin']) || $_SESSION['is_admin'] !== true) {
-    echo json_encode(['success' => false, 'message' => 'Unauthorized - Admin access required']);
-    exit;
-}
+$userId = requireAdmin();
 
 $database = new Database();
-$user = $database->fetchOne("SELECT id, email, display_name, is_admin FROM users WHERE id = ?", [$userId]);
-if (!$user || $user['is_admin'] != 1) {
-    echo json_encode(['success' => false, 'message' => 'Access denied - Not an administrator']);
-    exit;
-}
+$user = $database->fetchOne("SELECT id, email, display_name FROM users WHERE id = ?", [$userId]);
 
-$action = $_POST['action'] ?? $_GET['action'] ?? '';
-$itemType = $_POST['item_type'] ?? $_GET['item_type'] ?? '';
-$itemId = $_POST['item_id'] ?? $_GET['item_id'] ?? null;
-$approvalStatus = $_POST['status'] ?? $_GET['status'] ?? '';
-$notes = $_POST['notes'] ?? $_GET['notes'] ?? '';
+$action = $_POST['action'] ?? '';
+$itemType = $_POST['item_type'] ?? '';
+$itemId = intval($_POST['item_id'] ?? 0);
+$approvalStatus = $_POST['status'] ?? '';
+$notes = $_POST['notes'] ?? '';
 
 if (empty($action) || empty($itemType) || !$itemId) {
     echo json_encode(['success' => false, 'message' => 'Missing required parameters']);
@@ -212,7 +196,7 @@ try {
 
 } catch (Exception $e) {
     error_log('Admin approval error: ' . $e->getMessage());
-    echo json_encode(['success' => false, 'message' => 'Error: ' . $e->getMessage()]);
+    echo json_encode(['success' => false, 'message' => 'The change could not be saved.']);
 }
 ?>
 

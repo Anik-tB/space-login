@@ -7,9 +7,6 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-    <script src="js/firebase-config.js"></script>
     <style>
         body { margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
         #map { height: 100vh; width: 100%; }
@@ -49,18 +46,15 @@
     <div id="map"></div>
     <div class="info-panel">
         <div id="statusBadge" class="status-badge status-active">Connecting...</div>
-        <h2 style="margin: 0 0 5px 0;">Live Tracking</h2>
+        <h2 id="title" style="margin: 0 0 5px 0;">Live Tracking</h2>
+        <p id="due" style="margin: 0; color: #64748b; font-size: 0.9em;"></p>
         <p style="margin: 0; color: #64748b; font-size: 0.9em;">Last update: <span id="lastUpdate">Never</span></p>
+        <p id="call" hidden style="margin: 10px 0 0;"><a href="tel:999" style="color:#b91c1c;font-weight:700">Call 999</a></p>
     </div>
 
     <script>
         const urlParams = new URLSearchParams(window.location.search);
         const token = urlParams.get('token');
-
-        if (!token) {
-            alert('Invalid tracking link');
-            window.location.href = 'dashboard.php';
-        }
 
         const map = L.map('map').setView([0, 0], 2);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -68,30 +62,36 @@
         }).addTo(map);
 
         const marker = L.marker([0, 0]).addTo(map);
-        const database = firebase.database();
         let firstUpdate = true;
+        const time = (seconds) => new Date(seconds * 1000).toLocaleTimeString();
 
-        database.ref(`walks/${token}`).on('value', (snapshot) => {
-            const data = snapshot.val();
-            if (data) {
-                const { lat, lng, status, timestamp } = data;
-
-                marker.setLatLng([lat, lng]);
-                if (firstUpdate) {
-                    map.setView([lat, lng], 16);
-                    firstUpdate = false;
-                } else {
-                    map.panTo([lat, lng]);
-                }
-
-                updateStatus(status);
-
-                const date = new Date(timestamp);
-                document.getElementById('lastUpdate').innerText = date.toLocaleTimeString();
-            } else {
-                document.getElementById('statusBadge').innerText = 'Session Not Found';
+        async function refresh() {
+            let walk;
+            try {
+                walk = await (await fetch('api/walk_track.php?token=' + encodeURIComponent(token))).json();
+            } catch (e) {
+                document.getElementById('statusBadge').innerText = 'No connection, trying again...';
+                return;
             }
-        });
+            if (!walk.success) {
+                document.getElementById('statusBadge').innerText = walk.message;
+                clearInterval(timer);
+                return;
+            }
+            document.getElementById('title').innerText = walk.name + (walk.destination ? ' → ' + walk.destination : '');
+            document.getElementById('due').innerText = walk.due && walk.status === 'active' ? 'Expected by ' + time(walk.due) : '';
+            document.getElementById('call').hidden = walk.status !== 'emergency';
+            if (walk.lat !== null) {
+                marker.setLatLng([walk.lat, walk.lng]);
+                firstUpdate ? map.setView([walk.lat, walk.lng], 16) : map.panTo([walk.lat, walk.lng]);
+                firstUpdate = false;
+            }
+            if (walk.seen) document.getElementById('lastUpdate').innerText = time(walk.seen);
+            updateStatus(walk.status);
+            if (walk.status === 'completed') clearInterval(timer);
+        }
+        const timer = setInterval(refresh, 5000);
+        refresh();
 
         function updateStatus(status) {
             const badge = document.getElementById('statusBadge');

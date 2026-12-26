@@ -1,64 +1,27 @@
 <?php
+require_once __DIR__ . '/includes/bootstrap.php';
+require_once __DIR__ . '/includes/uploads.php';
+require_once __DIR__ . '/includes/firebase.php';
 header('Content-Type: application/json');
-
-require_once __DIR__ . '/includes/error_handler.php';
-require_once __DIR__ . '/includes/security.php';
 
 // Include database connection
 require_once 'db.php';
 
-// Function to validate image file
-function validateImage($file) {
-    $allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/gif'];
-    $maxSize = 5 * 1024 * 1024; // 5MB
-
-    if (!isset($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
-        return ['valid' => false, 'message' => 'No file uploaded'];
-    }
-
-    $fileType = mime_content_type($file['tmp_name']);
-    if (!in_array($fileType, $allowedTypes)) {
-        return ['valid' => false, 'message' => 'Invalid file type. Only JPEG, PNG, and GIF are allowed.'];
-    }
-
-    if ($file['size'] > $maxSize) {
-        return ['valid' => false, 'message' => 'File size exceeds 5MB limit.'];
-    }
-
-    return ['valid' => true];
-}
-
-// Function to upload file
-function uploadNIDPhoto($file, $nidNumber, $side) {
-    $uploadDir = 'uploads/nid/';
-
-    // Create directory if it doesn't exist
-    if (!file_exists($uploadDir)) {
-        mkdir($uploadDir, 0755, true);
-    }
-
-    // Generate unique filename
-    $extension = pathinfo($file['name'], PATHINFO_EXTENSION);
-    $filename = 'nid_' . $nidNumber . '_' . $side . '_' . time() . '_' . uniqid() . '.' . $extension;
-    $filepath = $uploadDir . $filename;
-
-    if (move_uploaded_file($file['tmp_name'], $filepath)) {
-        return $filepath;
-    }
-
-    return false;
-}
-
 // Handle POST request
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
+        if (!checkRateLimit('register ' . $_SERVER['REMOTE_ADDR'], 10, 3600)) {
+            denyRequest(429, 'Too many attempts. Please try again later.');
+        }
         // Get form data
         $email = isset($_POST['email']) ? trim($_POST['email']) : '';
         $password = isset($_POST['password']) ? trim($_POST['password']) : '';
         $nidNumber = isset($_POST['nid_number']) ? trim($_POST['nid_number']) : '';
         $nidFront = isset($_FILES['nid_front']) ? $_FILES['nid_front'] : null;
         $nidBack = isset($_FILES['nid_back']) ? $_FILES['nid_back'] : null;
-        $firebaseUid = isset($_POST['firebase_uid']) ? trim($_POST['firebase_uid']) : '';
+        // The Firebase account only counts if its signed token says so
+        $claims = verifyFirebaseToken((string)($_POST['id_token'] ?? ''), config('FIREBASE_PROJECT_ID', 'space-21c7e'), firebaseCertificates());
+        $firebaseUid = $claims && strcasecmp($claims['email'] ?? '', $email) === 0 ? $claims['sub'] : '';
 
         // Basic validation
         if (empty($email) || empty($password) || empty($nidNumber)) {
@@ -106,24 +69,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
-        $frontValidation = validateImage($nidFront);
-        if (!$frontValidation['valid']) {
-            echo json_encode([
-                'success' => false,
-                'message' => 'Front photo: ' . $frontValidation['message']
-            ]);
-            exit;
-        }
-
-        $backValidation = validateImage($nidBack);
-        if (!$backValidation['valid']) {
-            echo json_encode([
-                'success' => false,
-                'message' => 'Back photo: ' . $backValidation['message']
-            ]);
-            exit;
-        }
-
         // Check if email already exists
         $stmt = $conn->prepare('SELECT id FROM users WHERE email = ?');
         $stmt->bind_param('s', $email);
@@ -165,27 +110,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        // Upload NID photos
-        $frontPath = uploadNIDPhoto($nidFront, $nidNumber, 'front');
-        if (!$frontPath) {
-            echo json_encode([
-                'success' => false,
-                'message' => 'Failed to upload front photo. Please try again.'
-            ]);
-            exit;
-        }
-
-        $backPath = uploadNIDPhoto($nidBack, $nidNumber, 'back');
-        if (!$backPath) {
-            // Clean up front photo if back upload fails
-            if (file_exists($frontPath)) {
+        // Store the NID photos
+        $frontPath = $backPath = '';
+        try {
+            $frontPath = storeUpload($nidFront, 'nid', ['image'])['path'];
+            $backPath = storeUpload($nidBack, 'nid', ['image'])['path'];
+        } catch (RuntimeException $e) {
+            if ($frontPath) {
                 unlink($frontPath);
             }
-            echo json_encode([
-                'success' => false,
-                'message' => 'Failed to upload back photo. Please try again.'
-            ]);
-            exit;
+            denyRequest(400, $e->getMessage());
         }
 
         // Hash password

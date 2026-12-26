@@ -445,23 +445,6 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // If no data, create sample data for last 7 days
-    if (!trendData.length) {
-      console.log('No trend data, creating sample data');
-      const today = new Date();
-      trendData = [];
-      for (let i = 6; i >= 0; i--) {
-        const date = new Date(today);
-        date.setDate(date.getDate() - i);
-        trendData.push({
-          day: date.toISOString().split('T')[0],
-          total: Math.floor(Math.random() * 10) + 1,
-          resolved: Math.floor(Math.random() * 5),
-          critical: Math.floor(Math.random() * 3)
-        });
-      }
-    }
-
     console.log('Trend chart data:', trendData);
 
     const labels = trendData.map((row) => {
